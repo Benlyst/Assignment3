@@ -1,0 +1,49 @@
+# Unity generated folders
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+/[Rr]ecordings/
+
+# IDE / solution files (Unity regenerates these)
+.vs/
+.vscode/
+.idea/
+*.csproj
+*.sln
+*.slnx
+*.suo
+*.user
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Build output and crash files
+*.apk
+*.aab
+*.unitypackage
+*.app
+sysinfo.txt
+crashlytics-buildid.txt
+
+# macOS
+.DS_Store
+
+# Local Unity crash recovery scenes
+/Assets/_Recovery/
+/Assets/_Recovery.meta
+
+# Local Claude Code settings
+.claude/settings.local.json
+
+# Too big for the repo (964 MB): share this model outside git
+/Assets/Aircraft Training Center.fbx
+/Assets/Aircraft Training Center.fbx.meta

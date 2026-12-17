@@ -1,0 +1,14 @@
+fileFormatVersion: 2
+guid: f8b814d8454656749baf4fe7e54aab4b
+AssemblyDefinitionImporter:
+  externalObjects: {}
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+AssetOrigin:
+  serializedVersion: 1
+  productId: 432064
+  packageName: 'ShoreLine: Stylized Water for URP (Mobile & Desktop)'
+  packageVersion: 1.1
+  assetPath: Assets/HardArtcore/ShoreLine/Runtime/HardArtcore.ShoreLine.asmdef
+  uploadId: 1066704

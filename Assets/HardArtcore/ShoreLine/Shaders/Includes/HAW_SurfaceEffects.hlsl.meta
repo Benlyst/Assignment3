@@ -1,0 +1,14 @@
+fileFormatVersion: 2
+guid: 7170430589510084099b5c6e3339ba9c
+ShaderIncludeImporter:
+  externalObjects: {}
+  userData: 
+  assetBundleName: 
+  assetBundleVariant: 
+AssetOrigin:
+  serializedVersion: 1
+  productId: 432064
+  packageName: 'ShoreLine: Stylized Water for URP (Mobile & Desktop)'
+  packageVersion: 1.1
+  assetPath: Assets/HardArtcore/ShoreLine/Shaders/Includes/HAW_SurfaceEffects.hlsl
+  uploadId: 1066704
