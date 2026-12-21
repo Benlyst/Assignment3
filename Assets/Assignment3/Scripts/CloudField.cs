@@ -31,6 +31,7 @@ namespace A3
         readonly Dictionary<Vector2Int, Chunk> chunks = new Dictionary<Vector2Int, Chunk>();
         readonly List<Vector2Int> queue = new List<Vector2Int>();
         Material mat;
+        Texture2D puffTexture;
         float scanTimer, builtCover = -1f, builtBase = -1f;
         static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
 
@@ -56,8 +57,14 @@ namespace A3
                 mat.EnableKeyword("_FADING_ON");
             }
             mat.renderQueue = 3000;
-            var tex = MakePuffTexture(256);
+            var tex = puffTexture = MakePuffTexture(256);
             mat.SetTexture("_BaseMap", tex); mat.mainTexture = tex;
+        }
+
+        void OnDestroy()
+        {
+            if (mat) Destroy(mat);
+            if (puffTexture) Destroy(puffTexture);
         }
 
         public void Clear()
@@ -162,13 +169,13 @@ namespace A3
                         var jit = new Vector3(R(-0.55f, 0.55f) * pf.r.x, R(-0.35f, 0.5f) * pf.r.y, R(-0.55f, 0.55f) * pf.r.z);
                         var pos = pf.c + jit;
                         float h01 = Mathf.Clamp01((pos.y - cc.y + 10f) / Mathf.Max(top, 1f));   // 0 at the base, 1 at the top
-                        float shade = Mathf.Lerp(0.70f, 1.0f, Mathf.SmoothStep(0f, 1f, h01)) * R(0.94f, 1f);
+                        float shade = Mathf.Lerp(0.85f, 1.0f, Mathf.SmoothStep(0f, 1f, h01)) * R(0.94f, 1f);
                         AddParticle(pos, pf.r.x * R(2.0f, 2.6f), shade, R(0.7f, 0.92f), R(-12f, 12f));
                     }
                 }
                 // a few flat, darker puffs to give the cloud a base
                 for (int j = 0; j < 3; j++)
-                    AddParticle(cc + new Vector3(R(-90f, 90f) * size, R(-8f, 4f), R(-70f, 70f) * size), R(170f, 230f) * size, 0.66f, R(0.35f, 0.5f), R(-6f, 6f));
+                    AddParticle(cc + new Vector3(R(-90f, 90f) * size, R(-8f, 4f), R(-70f, 70f) * size), R(170f, 230f) * size, 0.79f, R(0.35f, 0.5f), R(-6f, 6f));
             }
             if (cover > 0.78f)   // overcast deck
             {
@@ -227,11 +234,16 @@ namespace A3
                     float edge = r + (0.5f - n) * 0.55f;                       // ragged, billowy edge
                     float alpha = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.30f, 0.92f, edge));
                     alpha *= Mathf.Lerp(0.75f, 1f, n);
-                    float lum = Mathf.Lerp(0.86f, 1f, (v + 1f) * 0.5f) * Mathf.Lerp(0.92f, 1.04f, n);
+                    // Pack diffuse variation, approximate ambient occlusion and top light into RGB.
+                    // Dense interiors receive less skylight. The upper fringe stays bright.
+                    float up = Mathf.SmoothStep(0f, 1f, (v + 1f) * 0.5f);
+                    float ao = 1f - 0.15f * alpha * (1f - up);
+                    float light = Mathf.Lerp(0.90f, 1.08f, up) + 0.09f * (1f - alpha) * up;
+                    float lum = Mathf.Lerp(0.90f, 1.06f, n) * light * ao;
                     byte l = (byte)(Mathf.Clamp01(lum) * 255f);
-                    px[y * size + x] = new Color32(l, l, l, (byte)(alpha * 255f));
+                    px[y * size + x] = new Color32(l, l, (byte)Mathf.Min(255f, l + 16f * (1f - up)), (byte)(alpha * 255f));
                 }
-            tex.SetPixels32(px); tex.Apply(true, false);
+            tex.SetPixels32(px); tex.Apply(true, true);
             return tex;
         }
 

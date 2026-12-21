@@ -67,6 +67,7 @@ Shader "A3/Terrain"
             #include "A3TerrainInput.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
+            float4 _A3MeadowScroll;
             struct Attributes { float4 positionOS : POSITION; float3 normalOS : NORMAL; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
             struct Varyings
             {
@@ -116,7 +117,8 @@ Shader "A3/Terrain"
                 // palette index -> layer weights
                 half wGrass = 0, wDry = 0, wSoil = 0, wRock = 0, wSand = 0, wSnow = 0, wAsph = 0;
                 if (idx == 0 || idx == 1 || idx == 16 || idx == 17) wGrass = 1;          // grass, dark grass, leaves
-                else if (idx == 2 || idx == 4 || idx == 24) wDry = 1;                     // yellow / green / olive fields
+                else if (idx == 4) wGrass = 1;                                            // green pasture
+                else if (idx == 2 || idx == 24) wDry = 1;                                 // yellow / olive fields
                 else if (idx == 3 || idx == 18) wSoil = 1;                                // ploughed field, trunks
                 else if (idx == 25) wRock = 1;
                 else if (idx == 26) wSand = 1;
@@ -151,6 +153,16 @@ Shader "A3/Terrain"
                     Layer(TEXTURE2D_ARGS(_AsphaltTex, sampler_GrassTex), TEXTURE2D_ARGS(_AsphaltNrm, sampler_GrassTex), wAsph, _AsphaltMean.rgb, _LayerSmoothnessB.z, pal, uv * 1.6, dx * 1.6, dy * 1.6, col, nts, sm);
                     half wsum = wGrass + wDry + wSoil + wRock + wSand + wSnow + wAsph;
                     col /= wsum; nts /= wsum; sm /= wsum;
+                    // Broad swathes remain readable above the tuft draw distance. Sample
+                    // one moving mask in world space so neighbouring chunks meet seamlessly.
+                    if (idx == 0 || idx == 1 || idx == 4)
+                    {
+                        float2 meadowUV = float2(puv.x + 0.43 * puv.y, puv.y - 0.43 * puv.x) * float2(0.003,0.006);
+                        half mask = SAMPLE_TEXTURE2D_GRAD(_GrassTex, sampler_GrassTex, meadowUV - _A3MeadowScroll.xy,
+                            dx * (0.005 / _Tiling), dy * (0.005 / _Tiling)).g;
+                        half sunlit = smoothstep(0.55h,1.55h,mask / max(_GrassMean.g,0.03h));
+                        col *= lerp(half3(0.72,0.83,0.78), half3(1.36,1.17,0.92),sunlit);
+                    }
                     albedo = lerp(pal, col, detail);
                     smooth = lerp(_Smoothness, sm, detail);
                     float3 n = nW + (T * nts.x + B * nts.y) * detail;

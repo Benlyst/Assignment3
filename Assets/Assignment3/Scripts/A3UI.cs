@@ -12,6 +12,7 @@ namespace A3
     public class A3UI : MonoBehaviour
     {
         public A3FlightGame game;
+        [System.NonSerialized] public R44Flight heli;   // set while the R44 is being flown
 
         public Canvas Canvas { get; private set; }
         RectTransform root;
@@ -23,7 +24,7 @@ namespace A3
 
         // HUD
         GameObject hud;
-        TMP_Text spdTxt, altTxt, vsTxt, gsTxt, aglTxt, flapsTxt, thrTxt, windTxt, wxTxt, lightsTxt, helpTxt, rwyTxt;
+        TMP_Text thrLbl, spdTxt, altTxt, vsTxt, gsTxt, aglTxt, flapsTxt, thrTxt, windTxt, wxTxt, lightsTxt, helpTxt, rwyTxt;
         Image thrFill, windArrow;
         bool showHelp = false;
         bool lastLand, lastNav, lastStrb, lastBcn, lightsInit;
@@ -144,7 +145,7 @@ namespace A3
             UIKit.Img("ThrottleTrack", tb.transform, new Vector2(0.5f, 0), new Vector2(0, 24), new Vector2(6, 74), new Color(1, 1, 1, 0.10f), A3Sprites.Rounded, new Vector2(0.5f, 0)).type = UnityEngine.UI.Image.Type.Sliced;
             thrFill = UIKit.Img("ThrottleFill", tb.transform, new Vector2(0.5f, 0), new Vector2(0, 24), new Vector2(6, 74), HudCyan, A3Sprites.White, new Vector2(0.5f, 0));
             thrTxt = UIKit.Txt("ThrPct", tb.transform, new Vector2(0.5f, 0), new Vector2(0, 12), new Vector2(40, 18), "0", 13, TextAlignmentOptions.Center, Color.white, true);
-            UIKit.Label("ThrLbl", tb.transform, new Vector2(0.5f, 1), new Vector2(2, -12), new Vector2(44, 16), "THR", 12, HudLabel, 4f, TextAlignmentOptions.Center);
+            thrLbl = UIKit.Label("ThrLbl", tb.transform, new Vector2(0.5f, 1), new Vector2(2, -12), new Vector2(44, 16), "THR", 12, HudLabel, 4f, TextAlignmentOptions.Center);
 
             // Yoke position (bottom centre): small and faint.
             var yk = UIKit.GlassPanel("Yoke", h, new Vector2(0.5f, 0), new Vector2(0, 24), new Vector2(76, 76), HudGlass, new Vector2(0.5f, 0));
@@ -604,7 +605,9 @@ namespace A3
         void LateUpdate()
         {
             if (Time.time > bannerUntil) banner.text = "";
+            if (hud.activeSelf && heli && heli.Flying) { HeliHud(heli); return; }
             if (!hud.activeSelf || !game || !game.plane) return;
+            if (thrLbl && thrLbl.text != "THR") thrLbl.text = "THR";
 
             var f = game.plane;
             var t = f.transform;
@@ -634,6 +637,19 @@ namespace A3
                 lastLand = pl.landing; lastNav = pl.nav; lastStrb = pl.strobe; lastBcn = pl.beacon; lightsInit = true;
             }
 
+            UpdateNav(t, rw.start, "RWY " + rw.name);
+
+            // warnings
+            float agl = f.HeightAboveGround;
+            if (f.Stalling) warning.text = "STALL";
+            else if (!f.Grounded && agl < 70f && f.VerticalSpeed < -12f) warning.text = "PULL UP";
+            else if (A3Options.ToKnots(f.Airspeed) > 165f) warning.text = "OVERSPEED";
+            else warning.text = "";
+        }
+
+        // Compass strip + waypoint marker, shared by the Cessna and the R44.
+        void UpdateNav(Transform t, Vector3 target, string label)
+        {
             // compass
             float hdg = Mathf.Repeat(t.eulerAngles.y, 360f);
             if (hdgTxt) hdgTxt.text = Mathf.RoundToInt(hdg) % 360 == 0 ? "360" : Mathf.RoundToInt(hdg).ToString("000");
@@ -646,8 +662,7 @@ namespace A3
                     : new Vector2(x, -20f - 22f * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(14f, 34f, Mathf.Abs(x)))));   // letters slide under the heading mark
             }
 
-            // waypoint (selected runway threshold)
-            Vector3 target = rw.start;
+            // waypoint (runway threshold or helipad)
             Vector3 to = target - t.position; to.y = 0;
             float dist = to.magnitude;
             float brg = Mathf.Repeat(Mathf.Atan2(to.x, to.z) * Mathf.Rad2Deg, 360f);
@@ -656,13 +671,27 @@ namespace A3
             string distStr = dist > 2400f ? $"{A3Options.ToKm(dist):0.0} km" : $"{Mathf.RoundToInt(dist / A3Options.WorldScale)} m";
             compassWptTxt.rectTransform.anchoredPosition = new Vector2(cx, compassWptTxt.rectTransform.anchoredPosition.y);
             compassWptTxt.text = distStr;
-            UpdateWaypointMarker(target, "RWY " + rw.name + "\n" + distStr, dist);
+            UpdateWaypointMarker(target, label + "\n" + distStr, dist);
+        }
 
-            // warnings
-            float agl = f.HeightAboveGround;
-            if (f.Stalling) warning.text = "STALL";
-            else if (!f.Grounded && agl < 70f && f.VerticalSpeed < -12f) warning.text = "PULL UP";
-            else if (A3Options.ToKnots(f.Airspeed) > 165f) warning.text = "OVERSPEED";
+        // R44 HUD: same panels as the Cessna. Collective in the slim bar, cyclic on the dot, rotor RPM in the small row.
+        void HeliHud(R44Flight h)
+        {
+            var t = h.transform;
+            if (thrLbl && thrLbl.text != "COL") thrLbl.text = "COL";
+            spdTxt.text = Mathf.RoundToInt(Mathf.Max(0f, h.AirspeedKt)).ToString();
+            altTxt.text = Mathf.RoundToInt(A3Options.ToFeet(t.position.y - h.PadPosition.y)).ToString("N0");
+            int vsr = Mathf.RoundToInt(h.VerticalFpm / 10f) * 10;
+            vsTxt.text = "<color=#99DBFFE0><size=80%><cspace=2>V/S</cspace></size></color>  " + (vsr > 50 ? "<color=#7CF2A6>+" : vsr < -50 ? "<color=#FFB35C>" : "<color=#FFFFFF>") + (vsr > 0 && vsr <= 50 ? "+" : "") + vsr + "</color>";
+            int rpm = Mathf.RoundToInt(h.RotorRpm01 * 102f);
+            flapsTxt.text = "<color=#99DBFFE0><size=80%><cspace=2>ROTOR</cspace></size></color>  " + (rpm >= 97 ? "<color=#7CF2A6>" : "<color=#FFB35C>") + rpm + "%</color>";
+            thrFill.rectTransform.sizeDelta = new Vector2(6, 70 * h.Collective);
+            thrTxt.text = Mathf.RoundToInt(h.Collective * 100).ToString();
+            yokeDot.anchoredPosition = new Vector2(h.StickX * 30f, h.StickY * 30f);
+            UpdateNav(t, h.PadPosition, "HELIPAD");
+            if (!h.Grounded && h.RotorRpm01 < 0.9f) warning.text = "LOW ROTOR RPM";
+            else if (!h.Grounded && h.HeightAglM < 25f && h.VerticalFpm < -900f) warning.text = "PULL UP";
+            else if (h.AirspeedKt > 130f) warning.text = "VNE";
             else warning.text = "";
         }
 

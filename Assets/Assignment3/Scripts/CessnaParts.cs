@@ -23,7 +23,7 @@ namespace A3
         public float aileronMax = 20f, elevatorMax = 25f, rudderMax = 25f;
         public float yokeTurnMax = 40f, columnTravel = 0.08f;
         public float pedalSwingDeg = 15f;
-        public float propMaxDegPerSec = 2600f;
+        [HideInInspector] public float propMaxDegPerSec = 2600f;
         public float noseSteerMax = 28f;
         public float fowlerTravel = 0.20f;   // how far the flaps run back at full extension (model metres)
 
@@ -39,14 +39,16 @@ namespace A3
         Vector3 lastPos;
         float propAngle;
         [Header("Propeller look")]
-        public float propIdleDegPerSec = 300f;
-        public float propDriftDegPerSec = 90f;
-        public Vector2 propGhostGap = new Vector2(4f, 14f);
-        public Vector4 propGhostAlpha = new Vector4(0.45f, 0.28f, 0.16f, 0.08f);
+        [HideInInspector] public float propIdleDegPerSec = 300f;
+        [HideInInspector] public float propDriftDegPerSec = 90f;
+        [HideInInspector] public Vector2 propGhostGap = new Vector2(4f, 14f);
+        [HideInInspector] public Vector4 propGhostAlpha = new Vector4(0.45f, 0.28f, 0.16f, 0.08f);
         [Range(0f, 0.12f)] public float propDiscAlpha = 0.10f;
 
-        readonly Transform[] ghosts = new Transform[4];
-        readonly List<(Material mat, Color tint, int index)> ghostMaterials = new();
+        // Keep legacy public inspector fields for old scenes. The exposure is now continuous.
+        [Range(0.005f, 0.05f)] public float shutterSeconds = 1f / 60f;
+        MeshRenderer blades;
+        static readonly int ExposureId = Shader.PropertyToID("_Exposure");
         Transform propDisc;
         Material discMat;
         Mesh discMesh;
@@ -104,88 +106,15 @@ namespace A3
         {
             var hub = P("Propeller")?.t;
             if (!hub) return;
-            var spinner = P("Spinner")?.t;
-            var blades = hub.GetComponentsInChildren<MeshRenderer>();
-            var shader = Shader.Find("Universal Render Pipeline/Unlit");
-            float radius = 0f;
-            foreach (var blade in blades)
-            {
-                if (!blade.enabled || (spinner && blade.transform.IsChildOf(spinner))) continue;
-                var filter = blade.GetComponent<MeshFilter>();
-                if (!filter || !filter.sharedMesh) continue;
+            var shader = Resources.Load<Shader>("A3Shaders/A3PropExposure");
+            var filter = hub.GetComponent<MeshFilter>();
+            blades = hub.GetComponent<MeshRenderer>();
+            if (!shader || !shader.isSupported || !filter || !filter.sharedMesh || !blades) return;
 
-                // Measure in hub space so imported mesh scale also applies to the disc.
-                var toHub = hub.worldToLocalMatrix * blade.transform.localToWorldMatrix;
-                var b = filter.sharedMesh.bounds;
-                for (int k = 0; k < 8; k++)
-                {
-                    var corner = new Vector3((k & 1) == 0 ? b.min.x : b.max.x,
-                                             (k & 2) == 0 ? b.min.y : b.max.y,
-                                             (k & 4) == 0 ? b.min.z : b.max.z);
-                    var v = toHub.MultiplyPoint3x4(corner);
-                    radius = Mathf.Max(radius, Mathf.Abs(v.x), Mathf.Abs(v.y));
-                }
-
-                for (int i = 0; i < ghosts.Length; i++)
-                {
-                    if (!ghosts[i])
-                    {
-                        ghosts[i] = new GameObject($"PropGhost {i + 1}").transform;
-                        ghosts[i].SetParent(hub, false);
-                        ghosts[i].gameObject.SetActive(false);
-                    }
-                    var copy = CopyBladePath(blade.transform, hub, ghosts[i]);
-                    copy.gameObject.AddComponent<MeshFilter>().sharedMesh = filter.sharedMesh;
-                    var renderer = copy.gameObject.AddComponent<MeshRenderer>();
-                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    renderer.receiveShadows = false;
-                    var slots = blade.sharedMaterials;
-                    for (int j = 0; j < slots.Length; j++)
-                    {
-                        var source = slots[j];
-                        if (!source) continue;
-                        var mat = TransparentCopy(source, shader);
-                        ghostMaterials.Add((mat, source.color, i));
-                        slots[j] = mat;
-                    }
-                    renderer.sharedMaterials = slots;
-                }
-            }
-            if (radius > 0f && ghostMaterials.Count > 0) BuildPropDisc(hub, radius, shader);
-        }
-
-        // Mirror transforms only, including any nested tip meshes.
-        static Transform CopyBladePath(Transform source, Transform hub, Transform root)
-        {
-            if (source == hub)
-            {
-                root.gameObject.layer = hub.gameObject.layer;
-                return root;
-            }
-            var parent = CopyBladePath(source.parent, hub, root);
-            var copy = new GameObject("Blade") { layer = source.gameObject.layer }.transform;
-            copy.SetParent(parent, false);
-            copy.localPosition = source.localPosition;
-            copy.localRotation = source.localRotation;
-            copy.localScale = source.localScale;
-            return copy;
-        }
-
-        static Material TransparentCopy(Material source, Shader shader)
-        {
-            var m = new Material(source);
-            if (shader) m.shader = shader;
-            m.SetFloat("_Surface", 1f);
-            m.SetFloat("_Blend", 0f);
-            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            m.SetFloat("_ZWrite", 0f);
-            m.DisableKeyword("_ALPHATEST_ON");
-            m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
-            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            m.SetOverrideTag("RenderType", "Transparent");
-            m.renderQueue = 3002;
-            return m;
+            // The FBX stores both blades on the hub, long axis Y. Spinner is a separate mesh.
+            var bounds = filter.sharedMesh.bounds;
+            float radius = Mathf.Max(Mathf.Abs(bounds.max.y), Mathf.Abs(bounds.min.y));
+            if (radius > 0f) BuildPropDisc(hub, radius, shader);
         }
 
         void BuildPropDisc(Transform hub, float rOut, Shader shader)
@@ -212,17 +141,13 @@ namespace A3
             var mr = go.AddComponent<MeshRenderer>();
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
-            discMat = TransparentCopy(ghostMaterials[0].mat, shader);
-            discMat.mainTexture = null;
-            discMat.SetFloat("_Cull", 0f);
-            discMat.renderQueue = 3001;
+            discMat = new Material(shader) { name = "A3 propeller exposure" };
             mr.sharedMaterial = discMat;
             go.SetActive(false);
         }
 
         void OnDestroy()
         {
-            foreach (var ghost in ghostMaterials) Destroy(ghost.mat);
             if (discMat) Destroy(discMat);
             if (discMesh) Destroy(discMesh);
         }
@@ -361,35 +286,30 @@ namespace A3
             Swing("Pedal_L_Right", ped); Swing("Pedal_R_Right", ped);
             Swing("Pedal_L_Left", -ped); Swing("Pedal_R_Left", -ped);
 
-            // Idle is 35% RPM. Integrate apparent speed so changing throttle never jumps phase.
-            float rpm = Mathf.Clamp01(rpm01);
-            float spool = Mathf.Pow(Mathf.Clamp01(rpm / 0.35f), 0.85f);
-            float rate = spool * Mathf.SmoothStep(propIdleDegPerSec, propDriftDegPerSec,
-                                                  Mathf.InverseLerp(0.35f, 1f, rpm));
-            propAngle = (propAngle + rate * dt) % 360f;
+            // Clockwise as seen by the pilot. Integrate true shaft phase even under blur.
+            float rpm = 2700f * Mathf.Clamp01(rpm01);
+            propAngle = Mathf.Repeat(propAngle - rpm * 6f * Time.deltaTime, 360f);
             Spin("Propeller", Vector3.forward, propAngle);
             Spin("Spinner", Vector3.forward, propAngle);
-
-            float fade = Mathf.SmoothStep(0f, 1f, rpm / 0.15f);
-            float gap = Mathf.Lerp(propGhostGap.x, propGhostGap.y, rpm);
-            for (int i = 0; i < ghosts.Length; i++)
-            {
-                var ghost = ghosts[i];
-                if (!ghost) continue;
-                if (ghost.gameObject.activeSelf != (fade > 0f)) ghost.gameObject.SetActive(fade > 0f);
-                ghost.localRotation = Quaternion.AngleAxis(-(i + 1) * gap, Vector3.forward);
-            }
-            foreach (var slot in ghostMaterials)
-            {
-                var tint = slot.tint;
-                tint.a = fade * propGhostAlpha[slot.index];
-                slot.mat.color = tint;
-            }
             if (propDisc)
             {
-                float alpha = Mathf.SmoothStep(0f, Mathf.Min(propDiscAlpha, 0.12f), Mathf.InverseLerp(0.45f, 1f, rpm));
-                if (propDisc.gameObject.activeSelf != (alpha > 0f)) propDisc.gameObject.SetActive(alpha > 0f);
-                discMat.color = new Color(0.06f, 0.06f, 0.07f, alpha);
+                bool spinning = rpm > 110f;
+                if (propDisc.gameObject.activeSelf != spinning)
+                {
+                    blades.enabled = !spinning;
+                    propDisc.gameObject.SetActive(spinning);
+                }
+                if (spinning)
+                {
+                    // Two blades repeat every half revolution. Average to a disc before
+                    // a slow display can alias fast blades into flicker or backwards motion.
+                    float sweep = Mathf.Clamp01(rpm * Mathf.Max(shutterSeconds, Time.deltaTime) / 30f);
+                    float average = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(290f, 1050f, rpm));
+                    // Once uniform, keep the polygon rim stable even at low display rates.
+                    propDisc.localRotation = average >= 1f ? Quaternion.AngleAxis(-propAngle, Vector3.forward) : Quaternion.identity;
+                    float light = RenderSettings.sun ? Mathf.Clamp01(RenderSettings.sun.intensity) : 1f;
+                    discMat.SetVector(ExposureId, new Vector4(sweep, average, light, propDiscAlpha));
+                }
             }
 
             // Wheels roll with ground speed.

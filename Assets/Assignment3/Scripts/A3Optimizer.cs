@@ -56,7 +56,8 @@ namespace A3
         {
             var t = r.transform;
             while (t.parent) t = t.parent;
-            return t.name.StartsWith("Cessna_172_A3") || t.GetComponent<LowPolyWorld>() || t.GetComponent<CloudField>() || t.GetComponent<A3FlightGame>();
+            // vehicles move: their parts can't sit in the static culling spheres (the R44's cabin vanished once it left the pad)
+            return t.name.StartsWith("Cessna_172_A3") || t.GetComponent<Rigidbody>() || t.GetComponentInChildren<R44Flight>(true) || t.GetComponent<LowPolyWorld>() || t.GetComponent<CloudField>() || t.GetComponent<A3FlightGame>();
         }
 
         void SwapRoof()

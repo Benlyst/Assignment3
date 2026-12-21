@@ -29,6 +29,7 @@ namespace A3
             TunePlanes();
             if (plane)
             {
+                if (!plane.GetComponent<WingtipVapour>()) plane.gameObject.AddComponent<WingtipVapour>();
                 var pg = new GameObject("A3 Reflection Probe");
                 pg.transform.SetParent(plane, false);
                 pg.transform.localPosition = new Vector3(0f, 1.6f, 0.5f);

@@ -47,3 +47,15 @@ crashlytics-buildid.txt
 # Too big for the repo (964 MB): share this model outside git
 /Assets/Aircraft Training Center.fbx
 /Assets/Aircraft Training Center.fbx.meta
+
+# Asset Store packs (import from the Asset Store, too big for GitHub)
+/Assets/TerrainSampleAssets/
+/Assets/TerrainSampleAssets.meta
+/Assets/YughuesFreePavementsMaterials/
+/Assets/YughuesFreePavementsMaterials.meta
+/Assets/AllSkyFree/
+/Assets/AllSkyFree.meta
+/Assets/PolyOne/
+/Assets/PolyOne.meta
+/Assets/HDRPDefaultResources/
+/Assets/HDRPDefaultResources.meta

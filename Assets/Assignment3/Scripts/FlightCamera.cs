@@ -19,15 +19,15 @@ namespace A3
         public bool lookNeedsRightMouse;      // true while the mouse is flying the plane
         public float mouseSensitivity = 0.12f;
         [Header("Chase camera")]
-        [Min(1f)] public float chaseDistanceM = 11f;
-        [Min(0f)] public float chaseHeightM = 5.5f;
-        public float chasePitchDeg = 22f;
+        [Min(1f)] public float chaseDistanceM = 10.5f;
+        [Min(0f)] public float chaseHeightM = 2.8f;
+        public float chasePitchDeg = 4f;
         [Min(0.01f)] public float followLag = 0.32f;
         [Range(0f, 1f)] public float pitchFollow = 0.7f;
-        [Range(0f, 1f)] public float bankFollow = 0.95f;
+        [Range(0f, 1f)] public float bankFollow = 0.70f;
         [Min(0.01f)] public float bankLagSeconds = 0.25f;
-        public float baseFov = 62f, speedFovBoost = 5f;
-        [Min(0f)] public float engineShakeDegrees = 0.12f, runwayShakeDegrees = 0.22f;
+        public float baseFov = 66f, speedFovBoost = 4f;
+        [Min(0f)] public float engineShakeDegrees = 0.06f, runwayShakeDegrees = 0.15f;
         [HideInInspector] public float shake;     // set by the weather (turbulence)
 
         [HideInInspector] public float lookYaw, lookPitch;
@@ -36,12 +36,14 @@ namespace A3
         void Awake() { Cam = GetComponent<Camera>(); }
 
         const float Units = A3Options.WorldScale;
+        // The aircraft is independently scaled (3.6 in FlightTest, versus 2.4 for the world).
+        float AircraftUnits => Mathf.Max(0.01f, Mathf.Abs(plane.lossyScale.x));
         Transform chasePlane;
         CessnaFlight flight;
         Rigidbody planeRb;
         RaycastHit[] hits = new RaycastHit[16];
         bool snapped;
-        float zoom = 1f, lastOrbitInput, cameraRoll, rollVelocity;
+        float zoom = 1f, smoothZoom = 1f, lastOrbitInput, cameraRoll, rollVelocity;
         float headingYaw, headingPitch, yawVelocity, pitchVelocity;
         Vector3 lastCenter, boom, boomVelocity;
 
@@ -54,7 +56,11 @@ namespace A3
             if (snapped && Mathf.Abs(forward.y) > 0.999f) yaw = headingYaw;
             float pitch = -Mathf.Asin(Mathf.Clamp(forward.y, -1f, 1f)) * Mathf.Rad2Deg;
             pitch = Mathf.Clamp(pitch, -60f, 60f) * pitchFollow;
-            Vector3 target = new Vector3(0f, chaseHeightM, -chaseDistanceM) * (Units * zoom);
+            // Back up in narrow windows so the wingtips remain in frame at neutral zoom.
+            float framing = Cam.stereoEnabled ? 1f : Mathf.Clamp(1.35f / Cam.aspect, 1f, 2.5f);
+            float scale = zoom * framing;
+            smoothZoom = snapped ? Mathf.Lerp(smoothZoom, scale, 1f - Mathf.Exp(-9f * Time.deltaTime)) : scale;
+            Vector3 target = new Vector3(0f, chaseHeightM, -chaseDistanceM) * (AircraftUnits * smoothZoom);
             if (!snapped)
             {
                 headingYaw = yaw;
@@ -73,6 +79,8 @@ namespace A3
                 Quaternion heading = Quaternion.Euler(pitch, yaw, 0f);
                 Vector3 travel = Quaternion.Inverse(heading) * (center - lastCenter);
                 travel.z = 0f;
+                // Scale both axes together. Otherwise the vertical clamp jumps during a zoom reset.
+                if (boom.z < -0.001f) boom *= target.z / boom.z;
                 boom -= travel;
                 const float maxDrift = 0.75f * Units;
                 boom.x = Mathf.Clamp(boom.x, -maxDrift, maxDrift);
@@ -143,20 +151,22 @@ namespace A3
             var kb = Keyboard.current;
             if (kb != null)
             {
-                if (kb.leftBracketKey.isPressed) zoom = Mathf.Clamp(zoom - Time.deltaTime * 0.8f, 0.6f, 2.2f);
-                if (kb.rightBracketKey.isPressed) zoom = Mathf.Clamp(zoom + Time.deltaTime * 0.8f, 0.6f, 2.2f);
+                if (kb.leftBracketKey.isPressed) zoom = Mathf.Clamp(zoom - Time.deltaTime * 0.8f, 0.82f, 2.2f);
+                if (kb.rightBracketKey.isPressed) zoom = Mathf.Clamp(zoom + Time.deltaTime * 0.8f, 0.82f, 2.2f);
                 if (kb.backslashKey.wasPressedThisFrame) zoom = 1f;
             }
             // Anchor at cabin height without letting bank swing the pivot sideways.
-            Vector3 center = plane.position + Vector3.up * (1.6f * Units);
+            Vector3 center = plane.position + Vector3.up * (1.6f * AircraftUnits);
             if ((center - lastCenter).sqrMagnitude > (11f * Units) * (11f * Units)) snapped = false;
             Cam.nearClipPlane = 0.3f;
             float speed = flight ? flight.Airspeed : planeRb ? planeRb.linearVelocity.magnitude : 0f;
             float targetFov = baseFov + speedFovBoost * Mathf.InverseLerp(30f, 120f, speed);
-            Cam.fieldOfView = snapped ? Mathf.Lerp(Cam.fieldOfView, targetFov, 1f - Mathf.Exp(-2f * Time.deltaTime)) : targetFov;
+            if (!Cam.stereoEnabled) Cam.fieldOfView = snapped ? Mathf.Lerp(Cam.fieldOfView, targetFov, 1f - Mathf.Exp(-2f * Time.deltaTime)) : targetFov;
 
             Vector3 pos = ChasePosition(center);
-            float bank = Mathf.Atan2(plane.right.y, plane.up.y) * Mathf.Rad2Deg * bankFollow;
+            // A broadside orbit sees bank as pitch. Ease out roll as the view turns sideways.
+            float bank = Mathf.Atan2(plane.right.y, plane.up.y) * Mathf.Rad2Deg;
+            bank *= Cam.stereoEnabled ? 0f : bankFollow * Mathf.Cos(lookYaw * Mathf.Deg2Rad);
             if (!snapped) { cameraRoll = bank; rollVelocity = 0f; }
             else cameraRoll = Mathf.SmoothDampAngle(cameraRoll, bank, ref rollVelocity, bankLagSeconds);
 
@@ -175,7 +185,7 @@ namespace A3
 
         Quaternion Shake(float deg, float runway = 0f)
         {
-            if (shake < 0.001f && runway <= 0f) return Quaternion.identity;
+            if (Cam.stereoEnabled || (shake < 0.001f && runway <= 0f)) return Quaternion.identity;
             float t = Time.time * 9f, a = shake * deg + runway;
             return Quaternion.Euler((Mathf.PerlinNoise(t, 0.3f) - 0.5f) * a, (Mathf.PerlinNoise(t, 4.1f) - 0.5f) * a, (Mathf.PerlinNoise(t, 8.7f) - 0.5f) * a);
         }
@@ -210,7 +220,7 @@ namespace A3
             {
                 case Mode.Cockpit:
                     Cam.nearClipPlane = 0.15f;
-                    Cam.fieldOfView = cockpitFieldOfView;
+                    if (!Cam.stereoEnabled) Cam.fieldOfView = cockpitFieldOfView;
                     transform.SetPositionAndRotation(plane.TransformPoint(cockpitEye),
                         plane.rotation * Quaternion.Euler(lookPitch + cockpitPitchDown, lookYaw, 0f) * Shake(1.2f));
                     break;

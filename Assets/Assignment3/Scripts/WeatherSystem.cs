@@ -48,6 +48,7 @@ namespace A3
         float nightK, nightTarget, dayK, dayTarget;
         internal A3Look look;
         Material daySky;
+        Texture2D cirrus;
         int mainSun;
         readonly List<Quaternion> sunRot = new List<Quaternion>();
         float flash;
@@ -95,7 +96,14 @@ namespace A3
                 suns[mainSun].shadowBias = 0.6f; suns[mainSun].shadowNormalBias = 0.6f;
                 RenderSettings.sun = suns[mainSun];
             }
-            var procedural = Shader.Find("Skybox/Procedural");
+            var gradient = Resources.Load<Shader>("A3Shaders/A3SkyGradient");
+            if (gradient && gradient.isSupported)
+            {
+                sky = new Material(gradient);
+                cirrus = MakeCirrus();
+                sky.SetTexture("_Cirrus", cirrus);
+            }
+            var procedural = sky ? null : Shader.Find("Skybox/Procedural");
             if (procedural)
             {
                 daySky = new Material(procedural);
@@ -109,8 +117,7 @@ namespace A3
             ambBase = RenderSettings.ambientIntensity;
             reflBase = RenderSettings.reflectionIntensity;
             originalSky = RenderSettings.skybox;
-            var gradient = Resources.Load<Shader>("A3Shaders/A3SkyGradient");
-            if (gradient) sky = new Material(gradient);
+
             windDirDeg = Random.Range(200f, 300f);
             if (A3Options.autoWeather) A3Options.weather = Random.value < 0.7f ? WeatherKind.Clear : WeatherKind.Rain;
             nextAuto = Time.time + Random.Range(autoInterval.x, autoInterval.y);
@@ -119,10 +126,41 @@ namespace A3
             BuildAudio();
         }
 
+        // Blend opposite samples into a periodic tile once. One mipmapped lookup per sky pixel.
+        static Texture2D MakeCirrus()
+        {
+            const int size = 128;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true, true)
+            {
+                name = "A3 Cirrus", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear
+            };
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float u = (float)x / size, v = (float)y / size;
+                float a = Mathf.SmoothStep(0f, 1f, u), b = Mathf.SmoothStep(0f, 1f, v);
+                float density = 0f;
+                for (int f = 4; f <= 32; f *= 2)
+                {
+                    float px = u * f + 37f, py = v * f + 63f;
+                    float lo = Mathf.Lerp(Mathf.PerlinNoise(px, py), Mathf.PerlinNoise(px - f, py), a);
+                    float hi = Mathf.Lerp(Mathf.PerlinNoise(px, py - f), Mathf.PerlinNoise(px - f, py - f), a);
+                    density += Mathf.Lerp(lo, hi, b) * (4f / f);
+                }
+                byte value = (byte)(255f * Mathf.InverseLerp(0.89f, 1.36f, density));
+                pixels[y * size + x] = new Color32(value, value, value, 255);
+            }
+            tex.SetPixels32(pixels);
+            tex.Apply(true, true);
+            return tex;
+        }
+
         void OnDestroy()
         {
             if (RenderSettings.skybox == sky || RenderSettings.skybox == daySky) RenderSettings.skybox = originalSky;
             if (sky) Destroy(sky);
+            if (cirrus) Destroy(cirrus);
             if (daySky) Destroy(daySky);
         }
 
@@ -158,29 +196,28 @@ namespace A3
             }
             if (flightCam) flightCam.shake = cur.turbulence * Mathf.Clamp01(flight ? flight.Airspeed / 60f : 0f) * (1f + (clouds ? clouds.InsideAmount * 1.5f : 0f));
 
+            float duskK = Mathf.Clamp01(1f - dayK - nightK);
             // ---- clouds
             if (clouds)
             {
                 clouds.cover = cur.cover;
                 clouds.darkness = Mathf.Clamp01(cur.dark + nightK * 0.35f);
-                clouds.brightness = Mathf.Lerp(1f, 0.12f, nightK);
+                clouds.brightness = dayK + 0.78f * duskK + 0.12f * nightK;
                 clouds.baseHeight = cur.cloudBase;
                 if (world) clouds.radius = Mathf.Max(3000f, world.ViewRadius + 500f);
             }
 
             // ---- lighting
             flash = Mathf.MoveTowards(flash, 0f, dt * 6f);
-            // Both weights use the same lerp factor, so their remainder follows the same easing.
-            float duskK = Mathf.Clamp01(1f - dayK - nightK);
             if (world) world.ApplyLighting(nightK, LightBlend);
             if (look) look.ApplyLighting(duskK, nightK);
 
-            var solarRot = Quaternion.Euler(Mathf.Lerp(46f, 8f, duskK), Mathf.Lerp(140f, 250f, duskK), 0f);
+            var solarRot = Quaternion.Euler(Mathf.Lerp(9f, 32f, dayK), Mathf.Lerp(250f, 140f, dayK), 0f);
             var solarColor = Color.Lerp(new Color(1f, 0.94f, 0.85f), new Color(1f, 0.62f, 0.32f), duskK);
             for (int i = 0; i < suns.Count; i++)
             {
                 if (!suns[i]) continue;
-                float intensity = i == mainSun ? 1.3f * dayK + 1.6f * duskK : 0f;
+                float intensity = i == mainSun ? 1.22f * dayK + 1.08f * duskK : 0f;
                 suns[i].intensity = (intensity + (i == mainSun ? 0.055f * nightK : 0f)) * cur.sun + flash * 2.5f;
                 suns[i].transform.rotation = Quaternion.Slerp(solarRot, sunRot[i], nightK);
                 suns[i].color = Color.Lerp(solarColor, new Color(0.46f, 0.60f, 1f), nightK);
@@ -195,7 +232,7 @@ namespace A3
             RenderSettings.ambientEquatorColor = Ambient(new Color(0.25f, 0.25f, 0.24f), new Color(0.17f, 0.12f, 0.11f), new Color(0.019f, 0.021f, 0.043f));
             RenderSettings.ambientGroundColor = Ambient(new Color(0.15f, 0.135f, 0.11f), new Color(0.10f, 0.065f, 0.045f), new Color(0.006f, 0.008f, 0.014f));
             RenderSettings.reflectionIntensity = 0.6f * dayK + 0.35f * duskK + reflBase * 0.15f * nightK;
-            var want = sky && (dayK < 0.9f || !daySky) ? sky : (daySky ? daySky : originalSky);
+            var want = sky ? sky : (daySky ? daySky : originalSky);
             if (RenderSettings.skybox != want) RenderSettings.skybox = want;
             if (want == daySky && daySky)
             {
@@ -217,8 +254,8 @@ namespace A3
             RenderSettings.fogStartDistance = Mathf.Lerp(startM, 0f, inside) * UnitsPerMetre;
             RenderSettings.fogEndDistance = Mathf.Lerp(endM, 120f, inside) * UnitsPerMetre;
             var stormFog = new Color(0.27f, 0.29f, 0.32f);
-            var horizon = new Color(0.76f, 0.84f, 0.92f) * dayK
-                        + new Color(1f, 0.45f, 0.18f) * duskK + new Color(0.12f, 0.07f, 0.16f) * nightK;
+            var horizon = new Color(0.73f, 0.81f, 0.91f) * dayK
+                        + new Color(0.60f, 0.62f, 0.74f) * duskK + new Color(0.15f, 0.10f, 0.21f) * nightK;
             var fogC = Color.Lerp(horizon, stormFog * Mathf.Lerp(1f, 0.25f, nightK), cur.dark);
             fogC = Color.Lerp(fogC, Color.Lerp(new Color(0.75f, 0.77f, 0.8f), new Color(0.3f, 0.31f, 0.34f), Mathf.Clamp01(cur.dark + nightK * 0.5f)), inside);
             fogC += Color.white * flash * 0.3f;
@@ -228,16 +265,16 @@ namespace A3
             {
                 Color SkyColor(Color day, Color dusk, Color night) =>
                     Color.Lerp(day * dayK + dusk * duskK + night * nightK, fogC, Mathf.Max(inside, cur.dark));
-                sky.SetColor("_TopColor", SkyColor(new Color(0.22f, 0.45f, 0.78f), new Color(0.10f, 0.10f, 0.30f), new Color(0.01f, 0.015f, 0.06f)));
-                sky.SetColor("_MidColor", SkyColor(new Color(0.54f, 0.72f, 0.92f), new Color(0.35f, 0.20f, 0.40f), new Color(0.055f, 0.04f, 0.11f)));
+                sky.SetColor("_TopColor", SkyColor(new Color(0.15f, 0.29f, 0.56f), new Color(0.08f, 0.13f, 0.31f), new Color(0.035f, 0.05f, 0.15f)));
+                sky.SetColor("_MidColor", SkyColor(new Color(0.46f, 0.62f, 0.83f), new Color(0.32f, 0.40f, 0.65f), new Color(0.19f, 0.17f, 0.36f)));
                 sky.SetColor("_HorizonColor", fogC);
                 float clear = (1f - cur.dark) * (1f - inside);
                 sky.SetFloat("_StarAmount", 0.36f * nightK * clear);
-                if (mainSun >= 0 && suns[mainSun])
-                {
-                    Vector3 dir = -suns[mainSun].transform.forward;
-                    sky.SetVector("_Sun", new Vector4(dir.x, dir.y, dir.z, clear * (dayK + duskK)));
-                }
+                sky.SetVector("_Weather", new Vector4(duskK, nightK, clear, cur.dark));
+                // Keep the twilight band at sunset while the directional light becomes moonlight.
+                Vector3 dir = -(solarRot * Vector3.forward);
+                sky.SetVector("_Sun", new Vector4(dir.x, dir.y, dir.z,
+                    mainSun >= 0 && suns[mainSun] ? clear * clear * (dayK + duskK) : 0f));
             }
             giTimer -= dt;
             if (giTimer <= 0f) { giTimer = 0.5f; DynamicGI.UpdateEnvironment(); }

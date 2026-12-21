@@ -39,6 +39,11 @@ namespace A3
         public bool controlFog = true;
 
         Material landMat, waterMat, townLights;
+        MeadowRenderer meadow;
+        public int VisibleGrassTufts => meadow?.Count ?? 0;
+        WeatherSystem meadowWeather;
+        Vector2 meadowDrift;
+        static readonly int MeadowScroll = Shader.PropertyToID("_A3MeadowScroll");
         readonly List<Vector3> lightPoints = new List<Vector3>();
         readonly List<(int id, Color day, Color night)> waterColors = new List<(int, Color, Color)>();
         readonly List<(int id, float day, float night)> waterFloats = new List<(int, float, float)>();
@@ -81,7 +86,7 @@ namespace A3
         public float mountainHeight = 430f;    // far from the airport
         public float flatRadius = 1400f;       // land blends to flat this close to the airport
 
-        [Header("Real trees (e.g. Realistic Tree pack); empty = low-poly cones")]
+        [Header("Instanced tree prefabs; empty = low-poly cones")]
         public GameObject[] treePrefabs;
         [Tooltip("Real trees are drawn in detail chunks only; far chunks keep the cheap cones.")]
         [Range(0.1f, 1f)] public float realTreeDensity = 0.55f;
@@ -90,6 +95,10 @@ namespace A3
         public float treeNearDistance = 520f;         // (old, unused)
         [Range(0f, 192f)] public float treeShadowDistance = 168f; // 70 m
         [Min(0)] public int maxLod0Trees = 120;
+        [Tooltip("Total triangle budget for the nearest leaf meshes. Shadows use opaque proxies.")]
+        [Min(0)] public int treeTriangleBudget = 144000;
+        int largestTreeTris;
+        public int DetailedTrees => nearestCount;
         [Min(0)] public float treeImpostorDistance = 600f;
 
         [Header("Real models: performance (world units)")]
@@ -110,7 +119,7 @@ namespace A3
         public float carRadius = 900f;                // cars drive on the country roads within this distance
 
         class TreePart { public Mesh mesh; public int sub; public Material mat; public Matrix4x4 local; public readonly DrawList[] lists = new DrawList[3]; }
-        class TreeKind { public string name; public TreePart impostor; public bool conifer; public float height; public Vector2 footprint; public Vector3 offset, bcentre; public float bradius; public List<TreePart>[] lods = { new List<TreePart>(), new List<TreePart>() }; }
+        class TreeKind { public string name; public TreePart impostor; public bool hasViews; public bool conifer; public float height; public Vector2 footprint; public Vector3 offset, bcentre; public float bradius; public List<TreePart>[] lods = { new List<TreePart>(), new List<TreePart>() }; }
         readonly List<TreeKind> houseKinds = new List<TreeKind>();
         bool RealHouses => treesReady && houseKinds.Count > 0;
         readonly List<(Vector3 pos, float w, float d, float yaw)> buildHouses = new List<(Vector3, float, float, float)>();
@@ -122,6 +131,7 @@ namespace A3
         readonly List<TreeKind> treeKinds = new List<TreeKind>();
         readonly Dictionary<Material, Material> treeMatCopies = new Dictionary<Material, Material>();
         bool treesReady;
+        bool useTreeViews;
         bool RealTrees => treesReady && treeKinds.Count > 0;
         readonly List<(Vector3 pos, float h, bool conifer, float yaw)> buildTrees = new List<(Vector3, float, bool, float)>();
 
@@ -169,9 +179,12 @@ namespace A3
         void Update()
         {
             if (!focus || !material) return;
-            if (!TryGetComponent<GrassField>(out _)) gameObject.AddComponent<GrassField>();
             if (!landMat)
             {
+                meadowWeather = FindAnyObjectByType<WeatherSystem>();
+                var template = Resources.Load<Material>("A3Meadow");
+                if (template && template.shader.isSupported && SystemInfo.supportsInstancing && !TryGetComponent<GrassField>(out _))
+                    meadow = new MeadowRenderer(this, template);
                 var palette = A3Palette.MakeTexture();
                 landMat = new Material(terrainMaterial ? terrainMaterial : material);
                 landMat.SetTexture("_BaseMap", palette);
@@ -186,6 +199,14 @@ namespace A3
                 CacheWater();
                 var shader = Resources.Load<Shader>("A3Shaders/A3NightLights");
                 if (shader) townLights = new Material(shader);
+            }
+            if (meadowWeather)
+            {
+                // Integrate wind so gusts change the travel speed without jumping the mask.
+                var wind = meadowWeather.Wind;
+                meadowDrift.x = Mathf.Repeat(meadowDrift.x + (wind.x + 0.43f * wind.z) * Time.deltaTime * 0.00036f, 1f);
+                meadowDrift.y = Mathf.Repeat(meadowDrift.y + (wind.z - 0.43f * wind.x) * Time.deltaTime * 0.00072f, 1f);
+                Shader.SetGlobalVector(MeadowScroll, new Vector4(meadowDrift.x, meadowDrift.y, 0, 0));
             }
             if (townLights) townLights.SetColor("_EmissionColor", new Color(1f, 0.72f, 0.35f) * (3f * lightBlend));
             if (appliedNight != nightBlend)
@@ -216,6 +237,7 @@ namespace A3
             StreamRoads(p);
             UpdateTraffic(p);
             DrawTrees(p);
+            meadow?.Draw(cam,p,meadowWeather ? meadowWeather.Wind : Vector3.zero);
 
             scanTimer -= Time.deltaTime;
             if (scanTimer <= 0f) { scanTimer = 0.25f; Scan(p); }
@@ -382,6 +404,7 @@ namespace A3
             treesReady = true;
             if (treeShadowDistance == 800f) treeShadowDistance = 168f; // legacy scene default
             treeKinds.Clear(); houseKinds.Clear(); carKinds.Clear();
+            largestTreeTris = 0;
             poleKind = MakeKind(polePrefab);
             if (carPrefabs != null) foreach (var pf in carPrefabs) { var k = MakeKind(pf); if (k != null) carKinds.Add(k); }
             if (housePrefabs != null) foreach (var pf in housePrefabs) { var k = MakeKind(pf); if (k != null) houseKinds.Add(k); }
@@ -397,10 +420,11 @@ namespace A3
             }
             {
                 var sb = new System.Text.StringBuilder("[A3] world models (tris near / far):");
-                void Tris(TreeKind k) { if (k == null) return; long a = 0, b = 0; foreach (var t in k.lods[0]) a += t.mesh.GetIndexCount(t.sub) / 3; foreach (var t in k.lods[1]) b += t.mesh.GetIndexCount(t.sub) / 3; sb.Append($" {k.name} {a}/{b};"); }
+                void Tris(TreeKind k) { if (k == null) return; long a = 0, b = 0; foreach (var t in k.lods[0]) a += t.mesh.GetIndexCount(t.sub) / 3; if (k.hasViews) b = k.impostor.mesh.GetIndexCount(0) / 3; else foreach (var t in k.lods[1]) b += t.mesh.GetIndexCount(t.sub) / 3; sb.Append($" {k.name} {a}/{b};"); }
                 foreach (var k in treeKinds) Tris(k); foreach (var k in houseKinds) Tris(k); Tris(poleKind); foreach (var k in carKinds) Tris(k);
                 Debug.Log(sb.ToString());
             }
+            useTreeViews = treeKinds.Count > 0 && treeKinds.TrueForAll(k => k.hasViews);
             if (treeKinds.Count > 0 || houseKinds.Count > 0 || poleKind != null)
             {
                 // rebuild detail chunks so they switch from low-poly to real models
@@ -411,10 +435,39 @@ namespace A3
         }
 
         Material trunkMaterial;
+        Texture2D crownMap;
+
+        // Shared by every opaque crown. Bake patches of sunlit foliage and branch pockets
+        // once, using the Lit shader's existing base map rather than another pass.
+        static Texture2D CrownMap()
+        {
+            const int size = 128;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true, true)
+            {
+                name = "A3 leaf clusters", wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear
+            };
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+            {
+                float u = x / (float)size, v = y / (float)size;
+                float broad = Mathf.PerlinNoise(u * 7f, v * 7f);
+                float fine = Mathf.PerlinNoise(u * 24f, v * 24f);
+                float light = Mathf.Clamp01(0.6f * broad + 0.4f * fine);
+                float value = Mathf.Lerp(0.32f, 1f, Mathf.SmoothStep(0f, 1f, (light - 0.26f) * 2.1f));
+                pixels[y * size + x] = new Color(value * (0.8f + 0.2f * fine), value, 0.33f + value * 0.65f);
+            }
+            tex.SetPixels32(pixels);
+            tex.Apply(true, true);
+            return tex;
+        }
 
         void BuildTreeLods(TreeKind k)
         {
-            // Keep the original alpha-tested foliage only for LOD0.
+            // Count actual triangles, since individual source prefabs vary considerably.
+            int tris = 0;
+            foreach (var part in k.lods[0]) tris += (int)part.mesh.GetIndexCount(part.sub) / 3;
+            largestTreeTris = Mathf.Max(largestTreeTris, tris);
             var shader = Shader.Find("Universal Render Pipeline/Lit");
             Material Opaque(Color color)
             {
@@ -425,14 +478,52 @@ namespace A3
             if (!trunkMaterial) trunkMaterial = Opaque(new Color(0.27f, 0.19f, 0.12f));
             var green = k.conifer ? new Color(0.15f, 0.29f, 0.18f) :
                 k.name.Contains("Birch") ? new Color(0.37f, 0.5f, 0.19f) : new Color(0.27f, 0.42f, 0.15f);
-            var leaves = Opaque(green);
+            if (!crownMap) crownMap = CrownMap();
+            var leaves = Opaque(green * 1.25f);
+            leaves.SetTexture("_BaseMap", crownMap);
             var far = k.lods[1];
             far.Clear();
             far.Add(TreeBlob(k, trunkMaterial, 5, 0f, 0.28f, 0.65f, 0.09f));
             float bottom = k.conifer ? 0.09f : 0.3f;
             float widest = k.conifer ? 0.21f : 0.61f;
             far.Add(TreeBlob(k, leaves, 9, bottom, widest, 1f, 1f));
-            k.impostor = TreeBlob(k, leaves, 4, bottom, widest, 1f, 1f);
+            var card = Resources.Load<Material>("A3Trees/" + k.name);
+            k.hasViews = card && card.enableInstancing && card.shader.isSupported;
+            k.impostor = k.hasViews ? TreeViews(k, card) : TreeBlob(k, leaves, 4, bottom, widest, 1f, 1f);
+        }
+
+        // Fixed planes avoid billboard rotation in stereo. Each pair of triangles
+        // samples the matching orthographic projection from the editor bake.
+        static TreePart TreeViews(TreeKind k, Material material)
+        {
+            var vertices = new Vector3[12];
+            var uv = new Vector2[12];
+            var indices = new int[18];
+            void Quad(int view, Vector3 center, Vector3 right, Vector3 up)
+            {
+                int v = view * 4, t = view * 6;
+                vertices[v] = center - right - up;
+                vertices[v + 1] = center + right - up;
+                vertices[v + 2] = center + right + up;
+                vertices[v + 3] = center - right + up;
+                uv[v] = new Vector2(view % 2, view / 2) * 0.5f;
+                uv[v + 1] = uv[v] + Vector2.right * 0.5f;
+                uv[v + 2] = uv[v] + Vector2.one * 0.5f;
+                uv[v + 3] = uv[v] + Vector2.up * 0.5f;
+                indices[t] = indices[t + 3] = v;
+                indices[t + 1] = v + 1;
+                indices[t + 2] = indices[t + 4] = v + 2;
+                indices[t + 5] = v + 3;
+            }
+            // Match the three percent border in TreeBake.shader.
+            Vector3 x = Vector3.right * (k.footprint.x / 1.94f);
+            Vector3 y = Vector3.up * (k.height / 1.94f);
+            Vector3 z = Vector3.forward * (k.footprint.y / 1.94f);
+            Quad(0, k.bcentre, x, y);
+            Quad(1, k.bcentre, z, y);
+            Quad(2, k.bcentre + y * 0.3f, x, z);
+            var mesh = new Mesh { name = k.name + " views", vertices = vertices, uv = uv, triangles = indices };
+            return new TreePart { mesh = mesh, mat = material, local = Matrix4x4.identity };
         }
 
         // A ring between two poles in prefab space. The distant crown costs eight triangles.
@@ -452,21 +543,55 @@ namespace A3
                 indices[j] = sides; indices[j + 1] = next; indices[j + 2] = i;
                 indices[j + 3] = sides + 1; indices[j + 4] = i; indices[j + 5] = next;
             }
-            var mesh = new Mesh { name = k.name + " blob", vertices = v, triangles = indices };
+            var mesh = new Mesh { name = k.name + " blob" };
+            if (width == 1f)
+            {
+                // Break the regular diamond silhouette without increasing the LOD budget.
+                var uv = new Vector2[v.Length];
+                float phase = k.height * 1.37f + k.footprint.x;
+                for (int i = 0; i < sides; i++)
+                {
+                    float a = i * 2f * Mathf.PI / sides;
+                    float lobe = Mathf.Sin(3f * a + phase);
+                    var point = v[i] - origin;
+                    point.x *= 1f + 0.12f * lobe;
+                    point.z *= 1f + 0.12f * lobe;
+                    point.y += k.height * 0.055f * Mathf.Cos(2f * a + phase);
+                    v[i] = origin + point;
+                    uv[i] = new Vector2(0.5f + 0.48f * Mathf.Cos(a), 0.5f + 0.48f * Mathf.Sin(a));
+                }
+                v[sides].x += k.footprint.x * 0.08f * Mathf.Sin(phase);
+                uv[sides] = new Vector2(0.5f, 0.5f);
+                uv[sides + 1] = new Vector2(0.4f, 0.6f);
+                mesh.vertices = v;
+                mesh.uv = uv;
+            }
+            else mesh.vertices = v;
+            mesh.triangles = indices;
             mesh.RecalculateNormals();
+            if (width == 1f)
+            {
+                // A canopy scatters skylight through gaps even on the shaded side.
+                var normals = mesh.normals;
+                for (int i = 0; i < sides; i++)
+                    normals[i] = (normals[i] + Vector3.up * 0.52f).normalized;
+                mesh.normals = normals;
+            }
             return new TreePart { mesh = mesh, mat = mat, local = Matrix4x4.identity };
         }
 
         void OnDestroy()
         {
+            meadow?.Release();
             foreach (var k in treeKinds)
             {
                 foreach (var part in k.lods[1]) Destroy(part.mesh);
                 Destroy(k.impostor.mesh);
-                Destroy(k.impostor.mat);
+                Destroy(k.lods[1][1].mat); // Generated crown material. Card materials are assets.
             }
             if (townLights) Destroy(townLights);
             if (trunkMaterial) Destroy(trunkMaterial);
+            if (crownMap) Destroy(crownMap);
         }
 
         TreeKind MakeKind(GameObject pf)
@@ -535,6 +660,9 @@ namespace A3
             {
                 var list = t.conifer ? conifers : broad;
                 int pick = Mathf.Abs(Mathf.FloorToInt(t.pos.x * 0.137f + t.pos.z * 0.311f)) % list.Count;
+                // The second model is leafless. Scatter it sparsely among the full crowns.
+                if (useTreeViews && list.Count == 3 && list[pick].name == "URP_Tree_2" && t.yaw > 40f)
+                    pick = (pick + (t.yaw < 200f ? 1 : 2)) % list.Count;
                 var k = list[pick];
                 float scale = t.h * treeHeightScale / k.height;
                 var m = Matrix4x4.TRS(t.pos + Vector3.down * 0.4f, Quaternion.Euler(0f, t.yaw, 0f), Vector3.one * scale) * Matrix4x4.Translate(k.offset);
@@ -557,8 +685,17 @@ namespace A3
                 {
                     var k = kv.Key;
                     var it = new Inst { k = k, c = m.MultiplyPoint3x4(k.bcentre), r = k.bradius * ((Vector3)m.GetColumn(0)).magnitude };
-                    it.m0 = new Matrix4x4[k.lods[0].Count]; for (int i = 0; i < it.m0.Length; i++) it.m0[i] = m * k.lods[0][i].local;
-                    it.m1 = new Matrix4x4[k.lods[1].Count]; for (int i = 0; i < it.m1.Length; i++) it.m1[i] = m * k.lods[1][i].local;
+                    if (k.hasViews)
+                    {
+                        // One root matrix covers the cards and both shadow proxies.
+                        // Only shortlisted trees need the full mesh transforms.
+                        it.m1 = new[] { m };
+                    }
+                    else
+                    {
+                        it.m0 = new Matrix4x4[k.lods[0].Count]; for (int i = 0; i < it.m0.Length; i++) it.m0[i] = m * k.lods[0][i].local;
+                        it.m1 = new Matrix4x4[k.lods[1].Count]; for (int i = 0; i < it.m1.Length; i++) it.m1[i] = m * k.lods[1][i].local;
+                    }
                     insts.Add(it);
                 }
             // bucket into a 4 x 4 grid of cells, then refit cell, quadrant and chunk bounds
@@ -703,6 +840,12 @@ namespace A3
         void Submit(Inst it, int lod, int mode)
         {
             var parts = it.k.lods[lod];
+            if (it.k.hasViews)
+            {
+                var root = it.m1[0];
+                foreach (var part in parts) ListFor(part, mode).m.Add(lod == 0 ? root * part.local : root);
+                return;
+            }
             var mats = lod == 0 ? it.m0 : it.m1;
             for (int j = 0; j < parts.Count; j++) ListFor(parts[j], mode).m.Add(mats[j]);
         }
@@ -710,13 +853,14 @@ namespace A3
         // Bounded max-heap. Immediately send rejected or displaced candidates to LOD1.
         struct Candidate { public Inst tree; public float distance; }
         Candidate[] nearest = new Candidate[120];
+        int nearestLimit;
         int nearestCount;
 
         Inst RankTree(Inst tree, float distance)
         {
             int i;
             Inst rejected = null;
-            if (nearestCount < nearest.Length)
+            if (nearestCount < nearestLimit)
             {
                 i = nearestCount++;
                 while (i > 0)
@@ -759,7 +903,17 @@ namespace A3
             float maxRange = Mathf.Max(shR, treeRange);
             float shR2 = maxRange * maxRange;
             int limit = Mathf.Max(0, maxLod0Trees);
-            if (nearest.Length != limit) nearest = new Candidate[limit];
+            // Small URP meshes can retain foliage at smaller screen sizes. Keep this
+            // independent of house/vehicle LOD and reduce detail as frame pressure rises.
+            float quality = ac ? ac.quality : 1f;
+            float treePx = largestTreeTris <= 2100 ? Mathf.Min(lodPx, Mathf.Lerp(164f, 54f, quality)) : lodPx;
+            if (largestTreeTris > 0)
+            {
+                int budget = Mathf.RoundToInt(treeTriangleBudget * Mathf.Lerp(0.25f, 1f, quality));
+                limit = Mathf.Min(limit, budget / largestTreeTris);
+            }
+            if (nearest.Length < limit) nearest = new Candidate[limit];
+            nearestLimit = limit;
             nearestCount = 0;
             float nearOccl2 = 150f * 150f;
             var st = new AdaptiveCulling.WorldStats();
@@ -823,8 +977,13 @@ namespace A3
                                     st.impostors++;
                                     continue;
                                 }
-                                if (lod == 0) it = RankTree(it, d);
-                                if (it != null) { Submit(it, 1, 0); st.lod1++; }
+                                if (screenLod ? px >= treePx : lod == 0) it = RankTree(it, d);
+                                if (it != null)
+                                {
+                                    if (it.k.hasViews) ListFor(it.k.impostor, 0).m.Add(it.m1[0]);
+                                    else Submit(it, 1, 0);
+                                    st.lod1++;
+                                }
                                 continue;
                             }
                             if (!vis) st.shadowOnly++; else if (lod == 0) st.lod0++; else st.lod1++;
@@ -1563,7 +1722,10 @@ namespace A3
                     var n2 = Vector3.Cross(p11 - p00, p10 - p00).normalized;
                     int first = GroundColour(col, (p00.y + p01.y + p11.y) / 3f, n1.y);
                     int second = GroundColour(col, (p00.y + p11.y + p10.y) / 3f, n2.y);
-                    grass?.Mark(i, j, first, n1.y, second, n2.y);
+                    // Keep the field's original ground colour, but include green pasture
+                    // in the grass mask after rock, snow and shore classification.
+                    grass?.Mark(i, j, first == A3Palette.FieldGreen ? A3Palette.Grass : first, n1.y,
+                        second == A3Palette.FieldGreen ? A3Palette.Grass : second, n2.y);
                     mb.Tri(p00, p01, p11, first, Vector3.up);
                     mb.Tri(p00, p11, p10, second, Vector3.up);
                     if (cbTerrain != null && (i % 2 == 0) && (j % 2 == 0))
@@ -1718,10 +1880,10 @@ namespace A3
             foreach (var t in trees)
             {
                 grass?.Block(t.pos, t.r * 0.8f);
-                if (RealTrees && solid)
+                if (RealTrees && (solid || (useTreeViews && lod == 1)))
                 {
                     float hsh = Mathf.Abs(Mathf.Sin((wx + t.pos.x) * 12.9898f + (wz + t.pos.z) * 78.233f) * 43758.5453f) % 1f;
-                    if (!t.dense && hsh > realTreeDensity) continue;          // open land: real trees are fuller, fewer of them
+                    if (solid && !t.dense && hsh > realTreeDensity) continue;          // open land: real trees are fuller, fewer of them
                     buildTrees.Add((new Vector3(wx + t.pos.x, t.pos.y, wz + t.pos.z), t.h, t.col == A3Palette.Leaf2, hsh * 3600f % 360f));
                 }
                 else mb.AddTree(t, lod);
@@ -2149,7 +2311,9 @@ namespace A3
                 int sides = lod == 1 ? 6 : 4;
                 float trunkH = tr.h * 0.3f;
                 if (lod == 1) Box(tr.pos, 0.9f, 0.9f, tr.pos.y - 0.3f, tr.pos.y + trunkH + 0.5f, Quaternion.identity, A3Palette.Trunk, A3Palette.Trunk, false);
-                Vector3 apex = tr.pos + Vector3.up * tr.h;
+                // The merged distant forest keeps the same palette and triangle count.
+                float lean = (Mathf.Repeat(tr.pos.x * 0.37f + tr.pos.z * 0.53f, 1f) - 0.5f) * tr.r;
+                Vector3 apex = tr.pos + new Vector3(lean * 0.48f, tr.h, lean * 0.24f);
                 float by = tr.pos.y + trunkH;
                 for (int i = 0; i < sides; i++)
                 {
@@ -2158,6 +2322,8 @@ namespace A3
                     Vector3 p1 = tr.pos + new Vector3(Mathf.Cos(a1) * tr.r, 0, Mathf.Sin(a1) * tr.r); p1.y = by;
                     Vector3 mid = (p0 + p1) * 0.5f - tr.pos; mid.y = 0;
                     Tri(p0, apex, p1, tr.col, mid.normalized + Vector3.up * 0.3f);
+                    // Lift the normals toward the sunlit crown, retaining dark lower branches.
+                    n[n.Count - 2] = Vector3.up;
                     if (lod == 1) Tri(p0, p1, new Vector3(tr.pos.x, by, tr.pos.z), tr.col, Vector3.down);
                 }
             }
