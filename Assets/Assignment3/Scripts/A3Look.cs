@@ -53,14 +53,14 @@ namespace A3
             if (cam && cam.isActiveAndEnabled)
             {
                 var d = cam.GetUniversalAdditionalCameraData();
-                if (d && !d.renderPostProcessing && !A3Quest.On) d.renderPostProcessing = true;
+                if (d && !d.renderPostProcessing) d.renderPostProcessing = true;
             }
             aaTimer -= Time.unscaledDeltaTime;
             if (aaTimer <= 0f) { aaTimer = 0.5f; SmoothEdges(); }
             if (probe)
             {
                 probeTimer -= Time.deltaTime;
-                if (probeTimer <= 0f && (probeId < 0 || probe.IsFinishedRendering(probeId))) { probeTimer = A3Quest.On ? 20f : 3f; PlaceProbe(); probeId = probe.RenderProbe(); }   // every 3 s: re-rendering the world 5x a second was costly
+                if (probeTimer <= 0f && (probeId < 0 || probe.IsFinishedRendering(probeId))) { probeTimer = A3Quest.On ? 8f : 3f; PlaceProbe(); probeId = probe.RenderProbe(); }   // every 3 s: re-rendering the world 5x a second was costly
             }
         }
 
@@ -92,9 +92,21 @@ namespace A3
         ColorAdjustments grading;
         WhiteBalance balance;
 
+        float exposure;
+        // Headset: colours, contrast and tone as on the computer. The dark corners stay off: they look like
+        // dirty lenses.
+        internal void QuestPost()
+        {
+            exposure = 0.42f; grading.saturation.Override(12f); grading.contrast.Override(8f);
+            // a soft glow around lamps, lit windows and the sun, blurred at a quarter of the size
+            if (postProfile.TryGet<Bloom>(out var b)) { b.intensity.Override(0.4f); b.threshold.Override(1.5f); b.scatter.Override(0.6f); b.highQualityFiltering.Override(false); b.downscale.Override(BloomDownscaleMode.Quarter); b.maxIterations.Override(4); }
+            if (postProfile.TryGet<Vignette>(out var v)) v.active = false;
+            if (postProfile.TryGet<ChromaticAberration>(out var c)) c.active = false; if (postProfile.TryGet<FilmGrain>(out var g)) g.active = false; if (postProfile.TryGet<PaniniProjection>(out var p)) p.active = false;
+        }
+
         internal void ApplyLighting(float dusk, float night)
         {
-            grading.postExposure.value = -0.35f * (1f - dusk - night) - 0.2f * dusk - 0.1f * night;
+            grading.postExposure.value = exposure - 0.35f * (1f - dusk - night) - 0.2f * dusk - 0.1f * night;
             balance.temperature.value = 15f * dusk;
         }
 

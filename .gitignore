@@ -63,3 +63,4 @@ crashlytics-buildid.txt
 # Quest builds
 /[Bb]uilds/
 /.utmp/
+*_BackUpThisFolder_ButDontShipItWithYourGame/

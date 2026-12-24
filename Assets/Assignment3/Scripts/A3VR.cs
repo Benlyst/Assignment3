@@ -27,13 +27,16 @@ namespace A3
     // Buttons: A use, get out    B re-centre the seat    X flaps down, R44 engine    Y flaps up, R44 rotor brake (hold)
     //          left trigger brakes    right trigger select in menus    menu button pause
     //          left stick click Cessna engine    right stick click show / hide the controls card
-    // On foot: left stick walks, right stick turns in steps of 30 degrees.
+    //          right trigger held + B: view from outside and back. On two buttons, so nobody ends up there by accident.
+    // The outside view stays level and only turns slowly behind the aircraft; it never rolls or shakes.
+    // On foot: left stick walks, right stick turns in steps of 30 degrees. A or grip at a door: open it, or get into the aircraft.
     [DefaultExecutionOrder(300)]       // after the aircraft and the desktop camera have moved
     public class A3VR : MonoBehaviour
     {
         public static bool On { get; private set; }
         public static bool ForceTest;                    // editor: act as if a headset was there (see A3VRSetup)
         public static A3VR Instance { get; private set; }
+        public static Transform Eye => On && Instance && Instance.eye ? Instance.eye.transform : null;
 
         [Header("Hand travel for full deflection (real metres)")]
         public float yokePush = 0.13f;
@@ -54,6 +57,7 @@ namespace A3
         {
             public UnityEngine.XR.XRNode node; public Transform t;
             public InputAction grip, trigger, stick, a, b, menu, click;
+            public A3Extras.SwingDoor door, nearDoor; public float doorFrom; public Vector3 doorHand;      // a door of a building
             public Grab held, near; public Vector3 p0; public Vector2 v0; public bool gripping;
             public Vector2 Stick { get { var s = stick.ReadValue<Vector2>(); return new Vector2(Dead(s.x), Dead(s.y)); } }
             static float Dead(float x) => Mathf.Abs(x) < 0.14f ? 0f : Mathf.Sign(x) * Mathf.InverseLerp(0.14f, 0.95f, Mathf.Abs(x));
@@ -163,14 +167,18 @@ namespace A3
             bool flyingHeli = heli && heli.Flying, flying = !flyingHeli && game.CurrentState == A3FlightGame.State.Flying;
             // pause and menus work everywhere
             if (left.menu.WasPressedThisFrame() || right.menu.WasPressedThisFrame()) keys.Tap(Key.Escape);
-            if (right.b.WasPressedThisFrame()) Recentre();
-            if (right.click.WasPressedThisFrame()) game.ui.ToggleHelp();
+            if (right.b.WasPressedThisFrame())
+            {
+                bool inCraft = flying || flyingHeli && !heli.InCutscene;
+                if (inCraft && !game.Paused && right.trigger.ReadValue<float>() > 0.5f) SetOutside(!Outside); else Recentre();
+            }
+            if (right.click.WasPressedThisFrame()) { game.ui.ToggleHelp(); if (game.ui.HelpShown && A3Sound.Instance) A3Sound.Instance.Test(); }
 
             var want = flyingHeli ? heli.transform : InPlane ? plane.transform : null;
             if (want != craft) { craft = want; BuildGrabs(); }
             if (game.Paused) return;
 
-            if (craft && (flying || flyingHeli)) { Holding(left); Holding(right); } else { left.held = right.held = null; }
+            if (craft && !Outside && (flying || flyingHeli)) { Holding(left); Holding(right); } else { left.held = right.held = left.near = right.near = null; }
             Springs();
 
             Vector2 l = left.Stick, r = right.held != null && right.held.springs ? Vector2.zero : right.Stick;
@@ -198,7 +206,8 @@ namespace A3
                 keys.Hold(Key.B, left.b.IsPressed());
                 if (right.a.WasPressedThisFrame()) keys.Tap(Key.X);
             }
-            else if (game.CurrentState == A3FlightGame.State.Walking) OnFoot(l, right.Stick);
+            bool foot = !flying && !flyingHeli && game.CurrentState == A3FlightGame.State.Walking;
+            if (foot) OnFoot(l, right.Stick); else { inWall = false; if (left.door || right.door || left.nearDoor || right.nearDoor) DropDoors(); }
         }
         float nextBuzz;
         float Shape(float v) => Mathf.Sign(v) * Mathf.Pow(Mathf.Clamp01(Mathf.Abs(v)), curve);
@@ -344,6 +353,7 @@ namespace A3
             }
             // the third-person controls would walk and turn the character as well
             foreach (var m in game.playerBody.GetComponents<MonoBehaviour>()) if (m.enabled) m.enabled = false;
+            FollowHead();
             if (Mathf.Abs(turn.x) < 0.3f) turned = false;
             else if (!turned && Mathf.Abs(turn.x) > 0.6f) { turned = true; footYaw += Mathf.Sign(turn.x) * snapTurnDeg; }
             if (body && body.enabled)
@@ -358,8 +368,91 @@ namespace A3
             {
                 if (!h.t) continue;
                 bool was = h.gripping; h.gripping = h.grip.ReadValue<float>() > (was ? 0.35f : 0.6f);
+                Doors(h, was);
+                if (h.door) continue;
+                if (h.gripping && !was && heli)
+                {
+                    var gap = heli.DoorWorld - h.t.position; gap.y = 0f;
+                    if (gap.magnitude < 0.6f * footScale) { h.Buzz(0.5f, 0.05f); heli.GetIn(); }
+                }
                 if (h.gripping && !was && game.parts && Vector3.Distance(h.t.position, game.parts.DoorHandleWorld(true)) < 0.45f * footScale) { h.Buzz(0.5f, 0.05f); game.BeginBoarding(); }
             }
+        }
+
+        // Doors of buildings: take the handle and swing the door yourself.
+        Transform doorDot;
+        void Doors(Hand h, bool was)
+        {
+            var ds = A3Doors.Instance ? A3Doors.Instance.doors : null; if (ds == null) return;
+            var at = h.t.position;
+            if (h.door)
+            {
+                var d = h.door; Vector3 a = h.doorHand - d.Hinge, b = at - d.Hinge; a.y = b.y = 0f;
+                if (!h.gripping || Vector3.Distance(at, d.HandlePoint) > 1f * footScale) { d.LetGo(); h.door = null; h.Buzz(0.25f, 0.03f); return; }
+                d.Hold(h.doorFrom + Vector3.SignedAngle(a, b, Vector3.up) / d.OpenAngle);
+                return;
+            }
+            A3Extras.SwingDoor best = null; float reach = 0.28f * footScale;
+            foreach (var d in ds) if (d) { float k = Vector3.Distance(at, d.HandlePoint); if (k < reach) { reach = k; best = d; } }
+            if (best != h.nearDoor) { h.nearDoor = best; if (best) h.Buzz(0.12f, 0.02f); }
+            if (best && h.gripping && !was && left.door != best && right.door != best)
+            {
+                h.door = best; h.doorFrom = best.Progress; h.doorHand = at; best.Hold(best.Progress); h.Buzz(0.55f, 0.05f);
+            }
+            var show = left.door ? null : right.door ? null : left.nearDoor ? left.nearDoor : right.nearDoor;
+            if (show && !doorDot) doorDot = Dot();
+            if (doorDot) { doorDot.gameObject.SetActive(show); if (show) { doorDot.position = show.HandlePoint; doorDot.localScale = Vector3.one * (0.03f * footScale); } }
+        }
+        void DropDoors()
+        {
+            foreach (var h in new[] { left, right }) { if (h.door) h.door.LetGo(); h.door = h.nearDoor = null; }
+            if (doorDot) doorDot.gameObject.SetActive(false);
+        }
+
+        // Real steps move the character too, so walls and doors work for them. Where a wall stops the character and you put your
+        // head through it anyway, the view goes dark instead of showing the inside of the wall.
+        float wall; bool inWall;
+        void FollowHead()
+        {
+            inWall = false;
+            if (!body || !body.enabled) return;
+            var off = eye.transform.position - body.transform.position; off.y = 0f;
+            if (off.magnitude > 2f * footScale) return;
+            if (off.magnitude > 0.05f * footScale)
+            {
+                var was = body.transform.position; body.Move(off); var m = body.transform.position - was; m.y = 0f;
+                m = Quaternion.Inverse(Quaternion.Euler(0f, footYaw - yaw0, 0f)) * m / footScale; head0 += new Vector3(m.x, 0f, m.z);
+                off = eye.transform.position - body.transform.position; off.y = 0f;
+            }
+            if (off.magnitude < 0.12f * footScale) return;
+            var head = eye.transform.position; var from = new Vector3(body.transform.position.x, head.y, body.transform.position.z);
+            inWall = Physics.Linecast(from, head + off.normalized * (0.08f * footScale), out var hit, ~0, QueryTriggerInteraction.Ignore) && !hit.transform.IsChildOf(body.transform);
+        }
+
+        // ------------------------------------------------------------------ the view from outside
+        public bool Outside { get; private set; }
+        float outYaw, outTurn, outLift, blink; Transform outOf; readonly RaycastHit[] below = new RaycastHit[8];
+        public void SetOutside(bool on)
+        {
+            if (Outside == on) return;
+            Outside = on; outOf = null; blink = 1f;               // a short dark moment instead of a camera flying backwards
+            left.Buzz(0.3f, 0.04f); right.Buzz(0.3f, 0.04f); Recentre();
+        }
+        // The aircraft was put somewhere else: look straight ahead again, without swinging around to the new direction.
+        public void Settle() { outOf = null; Recentre(); }
+        // The spot behind and above the aircraft where your head goes, and the direction of the horizon there.
+        Vector3 OutsideSpot(Transform seat, float s, bool isHeli, out Quaternion level)
+        {
+            var f = seat.forward; f.y = 0f; float want = f.sqrMagnitude > 0.02f ? Mathf.Atan2(f.x, f.z) * Mathf.Rad2Deg : outYaw;
+            if (outOf != seat) { outOf = seat; outYaw = want; outTurn = outLift = 0f; }
+            outYaw = Mathf.SmoothDampAngle(outYaw, want, ref outTurn, 0.7f, 60f);
+            level = Quaternion.Euler(0f, outYaw, 0f);
+            var p = seat.position + level * new Vector3(0f, isHeli ? 4.2f : 4.4f, isHeli ? -14f : -13f) * s;
+            // not inside a hill
+            float ground = float.MinValue; int n = Physics.RaycastNonAlloc(p + Vector3.up * 40f * s, Vector3.down, below, 80f * s, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++) if (!below[i].transform.IsChildOf(seat)) ground = Mathf.Max(ground, below[i].point.y);
+            float lift = Mathf.Max(0f, ground + 1.8f * s - p.y); outLift = Mathf.Lerp(outLift, lift, 1f - Mathf.Exp(-(lift > outLift ? 8f : 1.5f) * Time.deltaTime));
+            return p + Vector3.up * outLift;
         }
 
         // ------------------------------------------------------------------ where the head is
@@ -395,7 +488,19 @@ namespace A3
             if (seat != seatedIn || seated != wasSeated) { Recentre(); if (!seated && game.playerBody) footYaw = game.playerBody.eulerAngles.y; seatedIn = seat; wasSeated = seated; }
 
             var t = origin.transform;
-            if (seated)
+            if (Outside && (!seated || !seatedHeli && game.CurrentState != A3FlightGame.State.Flying || seatedHeli && heli.InCutscene)) SetOutside(false);
+            blink = Mathf.MoveTowards(blink, 0f, Time.unscaledDeltaTime / 0.35f);
+            if (seated && Outside)
+            {
+                if (game.flightCam.mode != FlightCamera.Mode.Chase) { game.flightCam.mode = FlightCamera.Mode.Chase; game.flightCam.SnapChase(); }
+                eye.cullingMask |= 1 << A3Look.GlassLayer;
+                float s = Mathf.Abs(seat.lossyScale.x);
+                var spot = OutsideSpot(seat, s, seatedHeli, out var level);
+                var rot = level * Quaternion.Euler(0f, -yaw0, 0f);
+                t.localScale = Vector3.one * s;
+                t.SetPositionAndRotation(spot - rot * (head0 * s), rot);
+            }
+            else if (seated)
             {
                 if (game.flightCam.mode != FlightCamera.Mode.Cockpit) game.flightCam.mode = FlightCamera.Mode.Cockpit;
                 float s = Mathf.Abs(seat.lossyScale.x);
@@ -413,7 +518,8 @@ namespace A3
             if (game.world && game.world.enabled) game.world.cam = eye;
             if (game.clouds) game.clouds.viewer = eye.transform;
 
-            float dark = game.ui.FadeAmount;
+            wall = Mathf.MoveTowards(wall, inWall ? 1f : 0f, Time.unscaledDeltaTime / 0.12f);
+            float dark = Mathf.Max(game.ui.FadeAmount, Mathf.Clamp01(blink * 1.6f), wall);
             fade.enabled = dark > 0.004f; if (fade.enabled) fadeMat.color = new Color(0f, 0f, 0f, dark);
             PlaceUi(seat);
         }
@@ -429,6 +535,7 @@ namespace A3
 
         // ------------------------------------------------------------------ menus and texts: one panel floating in front of you
         MonoBehaviour icons, soundButton; Canvas canvas; float nextIcons; float panelYaw;
+        public const string Help = "<b>GRIP</b>   hold the yoke, throttle,\n      flap lever, cyclic, collective\n<b>Right stick</b>   roll / pitch\n<b>Left stick</b>   pedals / power\n<b>Left trigger</b>   brakes\n<b>A</b>   get out (stopped)\n<b>B</b>   re-centre the seat\n<b>R. trigger + B</b>   outside view\n<b>X / Y</b>   flaps down / up\n      R44: engine / rotor brake\n<b>Left stick click</b>   engine\n<b>Menu</b>   pause\n<b>Right stick click</b>\n      hide this card";
         void PrepareUi()
         {
             canvas = game.ui.Canvas;
@@ -437,7 +544,7 @@ namespace A3
             var rt = (RectTransform)canvas.transform; rt.pivot = new Vector2(0.5f, 0.5f); rt.sizeDelta = new Vector2(1920f, 1080f);
             canvas.gameObject.AddComponent<TrackedDeviceGraphicRaycaster>();
             canvas.gameObject.AddComponent<RectMask2D>();                 // the title bar runs past the edges on a wide monitor
-            game.ui.SetHelp("<b>GRIP</b>   hold the yoke, throttle,\n      flap lever, cyclic, collective\n<b>Right stick</b>   roll / pitch\n<b>Left stick</b>   pedals / power\n<b>Left trigger</b>   brakes\n<b>A</b>   get out (stopped)\n<b>B</b>   re-centre the seat\n<b>X / Y</b>   flaps down / up\n      R44: engine / rotor brake\n<b>Left stick click</b>   engine\n<b>Menu</b>   pause\n<b>Right stick click</b>\n      hide this card");
+            game.ui.SetHelp(Help); game.ui.BiggerMenuText();
             if (soundButton)
             {
                 var c = soundButton.GetComponentInChildren<Canvas>(true);
@@ -471,11 +578,18 @@ namespace A3
         void PlaceUi(Transform seat)
         {
             bool menu = game.CurrentState == A3FlightGame.State.Setup || game.Paused;
-            var c = canvas.transform; float s, wide = menu ? 2.3f : seat ? 2.0f : 2.9f;
-            if (seat)
+            var c = canvas.transform; float s, wide = menu ? 2.05f : seat ? 1.85f : 2.3f;      // width in metres; close enough to read the small print
+            game.ui.ShowStick(!Outside);
+            if (seat && Outside)
+            {
+                s = Mathf.Abs(seat.lossyScale.x); var level = Quaternion.Euler(0f, outYaw, 0f);
+                var head = origin.transform.TransformPoint(head0);
+                c.SetPositionAndRotation(head + level * new Vector3(0f, menu ? 0f : 0.32f, menu ? 1.1f : 1.45f) * s, level);
+            }
+            else if (seat)
             {
                 s = Mathf.Abs(seat.lossyScale.x);
-                var p = (seat == plane.transform ? game.flightCam.cockpitEye : heli.cockpitEye) + (menu ? new Vector3(0f, 0.04f, 1.55f) : new Vector3(0f, 0.27f, 1.65f));
+                var p = (seat == plane.transform ? game.flightCam.cockpitEye : heli.cockpitEye) + (menu ? new Vector3(0f, 0.02f, 1.1f) : new Vector3(0f, 0.23f, 1.4f));
                 c.SetPositionAndRotation(seat.TransformPoint(p), seat.rotation);
             }
             else
@@ -485,7 +599,7 @@ namespace A3
                 if (Mathf.Abs(Mathf.DeltaAngle(panelYaw, y)) > 40f) panelFollow = true;
                 if (panelFollow) { panelYaw = Mathf.LerpAngle(panelYaw, y, 1f - Mathf.Exp(-6f * Time.unscaledDeltaTime)); if (Mathf.Abs(Mathf.DeltaAngle(panelYaw, y)) < 3f) panelFollow = false; }
                 var rot = Quaternion.Euler(0f, panelYaw, 0f);
-                c.SetPositionAndRotation(eye.transform.position + rot * new Vector3(0f, 0f, 1.8f) * s, rot);
+                c.SetPositionAndRotation(eye.transform.position + rot * new Vector3(0f, 0f, menu ? 1.1f : 1.4f) * s, rot);
             }
             c.localScale = Vector3.one * (wide / 1920f * s);
             if (menu && Time.unscaledTime > nextIcons) { nextIcons = Time.unscaledTime + 0.25f; Icons(); KeepOnTop(); }
@@ -526,8 +640,8 @@ namespace A3
         // The texts of the desktop game, with the controller's buttons in them.
         static readonly (string, string)[] words =
         {
-            ("Press  E  to open the door", "Grab the door handle, or press A"), ("Press  E ", "Press  A "), ("(H jumps straight in)", ""), ("press X to get out", "press A to get out"), ("then X to get out", "then A to get out"),
-            ("X  get out", "A  get out"), ("Hold B to brake", "Left trigger to brake"), ("hold B to brake", "left trigger to brake"), ("hold B for the rotor brake", "hold Y for the rotor brake"), ("I  engine", "X  engine"), ("B  rotor brake", "Y  rotor brake"),
+            ("Press  E  to open the door", "Grab the door handle, or press A"), ("Press  O  to open the door", "Grab the handle and push or pull, or press A"), ("Press  O  to close the door", "Press A to close the door"), ("Press  E  to fly the R44 helicopter", "Grab the door, or press A, to fly the R44 helicopter"), ("Press  E ", "Press  A "), ("(H jumps straight in)", "\nLeft stick walk  \u00B7  right stick turn  \u00B7  A or grip: doors, get in"), ("press X to get out", "press A to get out"), ("then X to get out", "then A to get out"),
+            ("X  get out", "A  get out"), ("Esc  ·  resume", "Menu button  ·  resume"), ("Hold B to brake", "Left trigger to brake"), ("hold B to brake", "left trigger to brake"), ("hold B for the rotor brake", "hold Y for the rotor brake"), ("I  engine", "X  engine"), ("B  rotor brake", "Y  rotor brake"),
             ("full throttle (Shift), pull up (S) at 50 kt", "push the throttle in, pull back at 50 kt"), ("throttle (Shift), steer (Q / E), brake (B)", "throttle, left stick steers, left trigger brakes"),
             ("collective Shift / Ctrl, cyclic W S A D, pedals Q / E", "right hand on the cyclic, left hand on the collective"), ("throttle down (Ctrl)", "throttle back"), ("flaps (F)", "flaps (X)"), ("I to restart", "press the left stick to restart")
         };

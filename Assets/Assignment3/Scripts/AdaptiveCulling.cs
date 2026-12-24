@@ -91,7 +91,8 @@ namespace A3
         void Update()
         {
             float dt = Time.unscaledDeltaTime;
-            if (dt > 0f && dt < 0.5f) ftEma = Mathf.Lerp(ftEma, dt, 0.08f);
+            // one long frame (loading, getting in) is a hiccup, not a slow scene: it may not count for more than two normal ones
+            if (dt > 0f && dt < 0.5f) ftEma = Mathf.Lerp(ftEma, A3Quest.On ? Mathf.Min(dt, 2f / Mathf.Max(10f, targetFps)) : dt, 0.08f);
 
             var k = Keyboard.current;
             if (k != null)
@@ -120,10 +121,19 @@ namespace A3
             if (adjustTimer > 0f) return;
             adjustTimer = 0.25f;
             float r = ftEma * Mathf.Max(10f, targetFps);   // frame time / budget
+            // In a headset a frame that is a little late is shown a whole turn later, so detail must not keep climbing back to
+            // the point where it stuttered: when it stays slow for over a second, remember that point and only creep back up over a minute.
+            if (A3Quest.On)
+            {
+                slow = r > 1.06f ? slow + 1 : 0;
+                if (slow == 5) ceiling = Mathf.Max(0.3f, quality - 0.05f); else if (slow == 0) ceiling = Mathf.Min(1f, ceiling + 0.003f);
+            }
+            if (A3Quest.On && slow > 0 && slow < 5) return;                  // wait and see if it stays slow
             if (r > 1.06f) quality -= Mathf.Clamp((r - 1f) * 0.3f, 0.02f, 0.15f);
-            else if (r < 0.85f) quality += 0.025f;
-            quality = Mathf.Clamp01(quality);
+            else if (r < (A3Quest.On ? 0.93f : 0.85f)) quality += 0.025f;     // the headset waits for its own 72 Hz screen: 0.83 is as fast as it can look
+            quality = Mathf.Min(Mathf.Clamp01(quality), ceiling);
         }
+        float ceiling = 1f; int slow;
 
         // ------------------------------------------------------------------ overlay
         GUIStyle style; Texture2D bg;

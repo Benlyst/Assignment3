@@ -70,12 +70,7 @@ namespace A3
 
         // audio
         volatile float aRain, aWind, aGust;
-        readonly object thunderLock = new object();
-        readonly List<(double start, float amp)> thunders = new List<(double, float)>();
-        double audioTime;
-        float sampleRate;
-        uint noise = 987654321u;
-        float lpRain, lpWind1, lpWind2, lpThunder1, lpThunder2;
+        readonly List<(float at, float amp)> thunders = new List<(float, float)>();
 
         void Start()
         {
@@ -300,6 +295,7 @@ namespace A3
             aRain = cur.rain;
             aWind = Mathf.Clamp01((cur.wind + Mathf.Abs(gust)) / 70f);
             aGust = Mathf.Clamp01(Mathf.Abs(gust) / 30f);
+            UpdateAudio();
         }
 
         // Auto weather drifts one step at a time; storms are rarer and don't last.
@@ -393,7 +389,7 @@ namespace A3
             StartCoroutine(Bolt(top, ground));
             float delay = dist / 823f;        // speed of sound in world units (343 m/s x 2.4)
             float amp = Mathf.Lerp(1f, 0.35f, Mathf.InverseLerp(350f, 1800f, dist));
-            lock (thunderLock) thunders.Add((audioTime + delay, amp));
+            thunders.Add((Time.time + (float)delay, amp));
         }
 
         System.Collections.IEnumerator Bolt(Vector3 top, Vector3 ground)
@@ -439,49 +435,26 @@ namespace A3
         }
 
         // ------------------------------------------------------------------ audio
+        // Real sound files (Resources/A3Audio): sound calculated live stayed silent on the Quest.
+        AudioSource rainSrc, stormSrc, thunderSrc; AudioClip[] thunderClips;
         void BuildAudio()
         {
-            sampleRate = AudioSettings.outputSampleRate;
-            var src = gameObject.AddComponent<AudioSource>();
-            src.clip = AudioClip.Create("A3_WeatherSilence", (int)sampleRate, 1, (int)sampleRate, false);
-            src.loop = true; src.spatialBlend = 0f; src.volume = 1f; src.playOnAwake = false;
-            src.Play();
+            AudioSource Loop(string clip) { var a = gameObject.AddComponent<AudioSource>(); a.clip = EngineAudio.Clip(clip); a.loop = true; a.spatialBlend = 0f; a.volume = 0f; a.playOnAwake = false; if (a.clip) a.Play(); return a; }
+            rainSrc = Loop("Rain"); stormSrc = Loop("Storm_Wind");
+            thunderSrc = gameObject.AddComponent<AudioSource>(); thunderSrc.spatialBlend = 0f; thunderSrc.playOnAwake = false;
+            thunderClips = new[] { EngineAudio.Clip("Thunder_1"), EngineAudio.Clip("Thunder_2") };
         }
 
-        float Noise()
+        void UpdateAudio()
         {
-            noise ^= noise << 13; noise ^= noise >> 17; noise ^= noise << 5;
-            return (noise / 4294967295f) * 2f - 1f;
-        }
-
-        void OnAudioFilterRead(float[] data, int channels)
-        {
-            float r = aRain, w = aWind, g = aGust;
-            double sr = sampleRate > 0 ? sampleRate : 48000;
-            (double start, float amp)[] th;
-            lock (thunderLock) { th = thunders.ToArray(); thunders.RemoveAll(x => audioTime - x.start > 6.0); }
-            for (int i = 0; i < data.Length; i += channels)
+            if (!rainSrc) return;
+            rainSrc.volume = Mathf.Clamp01(aRain) * 0.75f;
+            stormSrc.volume = Mathf.InverseLerp(0.12f, 0.9f, aWind) * 0.85f; stormSrc.pitch = Mathf.Lerp(0.85f, 1.25f, 0.5f * aWind + 0.5f * aGust);
+            for (int i = thunders.Count - 1; i >= 0; i--)
             {
-                audioTime += 1.0 / sr;
-                float n = Noise();
-                lpRain += (n - lpRain) * 0.55f;                          // bright hiss
-                float rainS = (n - lpRain * 0.6f) * r * 0.16f;
-                lpWind1 += (n - lpWind1) * (0.01f + 0.03f * g);          // low howl
-                lpWind2 += (lpWind1 - lpWind2) * 0.05f;
-                float windS = lpWind2 * w * 2.2f;
-                float thS = 0f;
-                foreach (var (start, amp) in th)
-                {
-                    double age = audioTime - start;
-                    if (age < 0 || age > 6) continue;
-                    float env = (float)(age < 0.05 ? age / 0.05 : System.Math.Exp(-(age - 0.05) * 0.9));
-                    thS += env * amp;
-                }
-                lpThunder1 += (n - lpThunder1) * 0.02f;
-                lpThunder2 += (lpThunder1 - lpThunder2) * 0.04f;
-                float thunder = lpThunder2 * thS * 9f;
-                float o = Mathf.Clamp(rainS + windS + thunder, -1f, 1f);
-                for (int c = 0; c < channels; c++) data[i + c] = o;
+                if (Time.time < thunders[i].at) continue;
+                bool close = thunders[i].amp > 0.6f; var c = thunderClips[close ? 0 : 1]; if (c) thunderSrc.PlayOneShot(c, Mathf.Clamp01(0.35f + thunders[i].amp * 0.65f));
+                thunders.RemoveAt(i);
             }
         }
     }

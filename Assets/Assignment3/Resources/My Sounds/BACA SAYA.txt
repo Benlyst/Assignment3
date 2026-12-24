@@ -1,0 +1,3 @@
+Taruh file suara di folder ini (wav, mp3, atau ogg).
+Nama file harus sama persis dengan daftar, contoh: Cessna_Idle.wav
+File di sini otomatis menggantikan suara bawaan. Kalau file tidak ada, suara bawaan tetap dipakai.

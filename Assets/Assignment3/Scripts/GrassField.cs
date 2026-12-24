@@ -184,7 +184,7 @@ namespace A3
             var pos = cam.transform.position;
             var center = Vector2Int.FloorToInt(new Vector2(pos.x, pos.z) / step);
             float radius = grassRadius * (0.5f + 0.5f * scale);
-            GeometryUtility.CalculateFrustumPlanes(cam, planes);
+            A3.LowPolyWorld.ViewPlanes(cam, planes);
             material.SetFloat(HeightId, height * fade);
             material.SetFloat(RadiusId, radius);
             var rp = new RenderParams(material) { camera = cam, layer = 0,

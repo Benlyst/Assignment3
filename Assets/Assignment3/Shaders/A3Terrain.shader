@@ -277,6 +277,134 @@ Shader "A3/Terrain"
                 nOut = normalize(nW + nd);
             }
 
+            #if defined(_A3_LITE)
+            // Quest: the same biomes, borders and colours as the full version, with fewer texture reads. Usually one ground layer
+            // is mixed from two sizes, with its surface relief up close; plain sunlight instead of full reflections.
+            half3 QuestLayer(TEXTURE2D_PARAM(tex, smp), TEXTURE2D_PARAM(nrm, smpN), half3 mean, float2 uv, float2 dx, float2 dy, Scale s, half near, inout half3 nts, half w)
+            {
+                half3 c = lerp(SAMPLE_TEXTURE2D_GRAD(tex, smp, uv * s.a, dx * s.a, dy * s.a).rgb, SAMPLE_TEXTURE2D_GRAD(tex, smp, uv * s.b + 0.37, dx * s.b, dy * s.b).rgb, s.f);
+                [branch] if (near > 0.01) nts += UnpackNormalScale(SAMPLE_TEXTURE2D_GRAD(nrm, smpN, uv * s.a, dx * s.a, dy * s.a), _NormalStrength) * w * near;
+                float m = s.b * 0.19;            // a much larger copy: light and dark patches instead of one even colour
+                half macro = dot(SAMPLE_TEXTURE2D_GRAD(tex, smp, uv.yx * m, dx.yx * m, dy.yx * m).rgb, half3(0.333, 0.333, 0.333));
+                return c / max(mean, 0.03) * lerp(1.0, macro / max(dot(mean, half3(0.333, 0.333, 0.333)), 0.03), _MacroStrength);
+            }
+            half4 QuestGround(Varyings i, float3 nW, half3 pal, int idx)
+            {
+                float3 P = i.positionWS; float far = distance(P, GetCameraPositionWS());
+                half3 a = pal; float3 n = nW; half gloss = 0;
+                half near = saturate(1.5 - far / 620.0);
+                float3 dpx = ddx(P), dpy = ddy(P);
+                if (i.uv.x > 5.0)
+                {
+                    half desert = saturate(i.uv.x - 10.0), swamp = saturate(i.uv.y); float rel = i.rel;
+                    if (_Horizon > 0.5 && rel < 0.0) { a = lerp(_WaterFar.rgb, half3(0.030, 0.036, 0.018), swamp); n = float3(0, 1, 0); gloss = 0.6; }
+                    else
+                    {
+                        float n1 = ValueNoise(P.xz * 0.021), n2 = ValueNoise(P.xz * 0.0063 + 17.0); float noise = (n1 * 0.4 + n2 * 0.6) * 2.0 - 1.0;
+                        half3 tint = i.mix.rgb * _BaseColor.rgb;
+                        half high = smoothstep(45.0, 115.0, rel + noise * 28.0) * (1.0 - desert);
+                        tint = lerp(tint, lerp(half3(0.150, 0.205, 0.075), half3(0.235, 0.215, 0.100), saturate(n2 * 1.3 - 0.15)), high * 0.85);
+                        half sand = max((1.0 - smoothstep(0.5, 2.0, rel + noise * 0.7)) * smoothstep(0.0004, 0.004, 1.0 - nW.y), 1.0 - smoothstep(-0.6, 0.0, rel)) * (1.0 - swamp);
+                        half rock = max(1.0 - smoothstep(0.66, 0.83, nW.y + noise * 0.05), smoothstep(190.0, 270.0, rel + noise * 45.0) * 0.92);
+                        half snow = smoothstep(300.0, 375.0, rel + noise * 55.0) * smoothstep(0.52, 0.74, nW.y + noise * 0.06);
+                        rock *= lerp(1.0, smoothstep(0.80, 0.70, nW.y), saturate(desert * 1.5) * step(rel, 60.0));
+                        sand *= 1.0 - rock;
+                        float fray = n1 - 0.5; float edge = desert + fray * 0.34 * saturate(desert * 6.0) * saturate((1.0 - desert) * 6.0);
+                        half dune = max(smoothstep(0.42, 0.78, edge), sand), dry = smoothstep(0.03, 0.40, edge) * (1.0 - dune);
+                        half soil = saturate(swamp * (0.30 + 0.9 * smoothstep(0.35, 0.75, n1 + (ValueNoise(P.xz * 0.16) - 0.5) * 0.5) + 0.8 * (1.0 - smoothstep(0.2, 1.6, rel)))) * (1.0 - dune); dry *= 1.0 - soil;
+                        half green = saturate(1.0 - dry - soil - dune), rest = saturate(1.0 - rock) * (1.0 - snow);
+
+                        Scale sc = DistanceScale(far); float t = _Tiling; float2 uv = P.xz * t, dx = dpx.xz * t, dy = dpy.xz * t;
+                        half3 nts = 0, c = 0; half raw = _RawMix * (1.0 - high) * (1.0 - 0.6 * swamp);
+                        [branch] if (rest > 0.02)
+                        {
+                            // where two kinds of ground meet, the higher one (blades, clods) shows through, as in the full version
+                            half3 rg = 1, rd = 1, rs = 1, share = half3(green, dry, soil), swathe = 1;
+                            half meet = saturate((1.0 - max(green, max(dry, soil))) * 2.2) * (1.0 - dune), mixRaw = saturate(raw + 0.25 * meet * (1.0 - high));
+                            [branch] if (green > 0.02)
+                            {
+                                half mask = SAMPLE_TEXTURE2D_GRAD(_GrassTex, sampler_GrassTex, float2(P.x + 0.43 * P.z, P.z - 0.43 * P.x) * float2(0.003, 0.006) - _A3MeadowScroll.xy, dpx.xz * 0.005, dpy.xz * 0.005).g;
+                                swathe = lerp(1.0, lerp(half3(0.72, 0.83, 0.78), half3(1.36, 1.17, 0.92), smoothstep(0.55, 1.55, mask / max(_GrassMean.g, 0.03))), (1.0 - high) * (1.0 - swamp));
+                                rg = QuestLayer(TEXTURE2D_ARGS(_GrassTex, sampler_GrassTex), TEXTURE2D_ARGS(_GrassNrm, sampler_GrassTex), _GrassMean.rgb, uv, dx, dy, sc, near, nts, green);
+                            }
+                            [branch] if (dry > 0.02) rd = QuestLayer(TEXTURE2D_ARGS(_DryTex, sampler_GrassTex), TEXTURE2D_ARGS(_DryNrm, sampler_GrassTex), _DryMean.rgb, uv, dx, dy, sc, near, nts, dry);
+                            [branch] if (soil > 0.02) rs = QuestLayer(TEXTURE2D_ARGS(_SoilTex, sampler_GrassTex), TEXTURE2D_ARGS(_SoilNrm, sampler_GrassTex), _SoilMean.rgb, uv, dx, dy, sc, near, nts, soil);
+                            half sum = share.x + share.y + share.z; share *= lerp(1.0, half3(dot(rg, 0.333), dot(rd, 0.333), dot(rs, 0.333)), 0.7); share *= sum / max(share.x + share.y + share.z, 0.001);
+                            c += rg * lerp(tint, _GrassMean.rgb, mixRaw) * swathe * share.x + rd * lerp(tint, _DryMean.rgb, mixRaw) * share.y + rs * lerp(tint, half3(0.098, 0.080, 0.045), 0.72) * share.z;
+                            [branch] if (dune > 0.02)
+                            {
+                                half3 beach = lerp(half3(0.62, 0.54, 0.40), half3(0.36, 0.31, 0.23), 1.0 - smoothstep(-0.2, 0.5, rel)), dunes = lerp(half3(0.62, 0.42, 0.205), half3(0.76, 0.565, 0.315), saturate(n2 * 0.8 + rel * 0.012));
+                                c += dune * QuestLayer(TEXTURE2D_ARGS(_SandTex, sampler_GrassTex), TEXTURE2D_ARGS(_SandNrm, sampler_GrassTex), _SandMean.rgb, uv, dx, dy, sc, near, nts, dune) * lerp(beach, dunes, desert);
+                            }
+                            if (_Horizon > 0.5) c *= lerp(1.0, lerp(0.45, 0.95, ValueNoise(P.xz * 0.045)), i.mix.a);
+                            c *= rest; nts *= rest;
+                        }
+                        n = nW + float3(nts.x, 0, nts.y);
+                        half rk = rock * (1.0 - snow);
+                        [branch] if (rk > 0.02)
+                        {
+                            // cliffs: two of the three sides, the ones that face you most
+                            float3 an = abs(nW); float rt = t * 0.55; half3 rn = 0, dummy = 0;
+                            float2 su = an.x > an.z ? P.zy : P.xy, sx = an.x > an.z ? dpx.zy : dpx.xy, sy = an.x > an.z ? dpy.zy : dpy.xy;
+                            half top = smoothstep(0.55, 0.85, an.y); half3 r = 0;
+                            [branch] if (top < 0.98) r += (1.0 - top) * QuestLayer(TEXTURE2D_ARGS(_RockTex, sampler_GrassTex), TEXTURE2D_ARGS(_RockNrm, sampler_GrassTex), _RockMean.rgb, su * rt, sx * rt, sy * rt, sc, max(near, 0.5), rn, 1.0 - top);
+                            [branch] if (top > 0.02) r += top * QuestLayer(TEXTURE2D_ARGS(_RockTex, sampler_GrassTex), TEXTURE2D_ARGS(_RockNrm, sampler_GrassTex), _RockMean.rgb, P.xz * rt, dpx.xz * rt, dpy.xz * rt, sc, near, dummy, top);
+                            half band = ValueNoise(float2(rel * 0.06 + n2 * 5.0, 3.0 + n1 * 1.5)); half3 st = lerp(half3(0.255, 0.235, 0.205), half3(0.335, 0.325, 0.315), band);
+                            st = lerp(st, half3(0.215, 0.215, 0.130), smoothstep(0.55, 0.85, nW.y) * (1.0 - smoothstep(180.0, 260.0, rel)) * 0.6);
+                            st = lerp(st, lerp(half3(0.40, 0.225, 0.125), half3(0.53, 0.345, 0.205), band), desert);
+                            c += pow(max(r, 0.0), 1.45) * st * rk;
+                            n += ((an.x > an.z ? float3(0, rn.y, rn.x) : float3(rn.x, rn.y, 0)) + float3(dummy.x, 0, dummy.y)) * 2.0 * rk;
+                        }
+                        [branch] if (snow > 0.02) { half3 sn = 0; c += snow * half3(0.80, 0.83, 0.88) * QuestLayer(TEXTURE2D_ARGS(_SnowTex, sampler_GrassTex), TEXTURE2D_ARGS(_SnowNrm, sampler_GrassTex), _SnowMean.rgb, uv * 0.5, dx * 0.5, dy * 0.5, sc, near, sn, 1.0); n += float3(sn.x, 0, sn.y) * snow; }
+                        a = c; n = normalize(n); gloss = soil * swamp * 0.35 + snow * 0.25;
+                    }
+                }
+                else if (idx == 5 || idx == 6 || idx == 23)
+                {
+                    float2 uv = P.xz * _Tiling * 1.6; half3 r = SAMPLE_TEXTURE2D_GRAD(_AsphaltTex, sampler_GrassTex, uv, dpx.xz * _Tiling * 1.6, dpy.xz * _Tiling * 1.6).rgb;
+                    half fade = saturate(1.5 - far / 1400.0);      // part of the texture's own light grey, or roads look like tar
+                    a = lerp(pal, lerp(pal * r / max(_AsphaltMean.rgb, 0.03), r, _RawMix), fade); gloss = 0.2;
+                }
+                else if (idx <= 4 || idx == 24)
+                {
+                    float2 uv = P.xz * _Tiling, dx = dpx.xz * _Tiling, dy = dpy.xz * _Tiling; half3 r, mean; half fade = saturate(1.5 - far / 1400.0);
+                    if (idx == 3) { mean = _SoilMean.rgb; r = SAMPLE_TEXTURE2D_GRAD(_SoilTex, sampler_GrassTex, uv, dx, dy).rgb; }
+                    else if (idx == 2 || idx == 24) { mean = _DryMean.rgb; r = SAMPLE_TEXTURE2D_GRAD(_DryTex, sampler_GrassTex, uv, dx, dy).rgb; }
+                    else { mean = _GrassMean.rgb; r = SAMPLE_TEXTURE2D_GRAD(_GrassTex, sampler_GrassTex, uv, dx, dy).rgb; }
+                    a = lerp(pal, lerp(pal * r / max(mean, 0.03), r, _RawMix), fade);
+                }
+                Light sun = GetMainLight(TransformWorldToShadowCoord(P));
+                float3 V = GetWorldSpaceNormalizeViewDir(P); half3 lit = sun.color * saturate(dot(n, sun.direction)) * sun.shadowAttenuation;
+                half3 c = a * (SampleSH(n) + lit) + lit * pow(saturate(dot(n, normalize(sun.direction + V))), 28.0) * gloss * 0.5;
+                half flat5 = pow(1.0 - saturate(dot(n, V)), 5.0); if (_A3SkyMid.w > 0.5) c += _A3SkyMid.rgb * (0.025 + (0.05 + 0.25 * gloss) * flat5);      // the sky shines on the ground, most at a flat angle
+                #if defined(_CLUSTER_LIGHT_LOOP)
+                // the moon (NightWindows) is a second sun: it shines everywhere, so it is not in the list of nearby lamps below
+                for (uint m = 0; m < min(URP_FP_DIRECTIONAL_LIGHTS_COUNT, MAX_VISIBLE_LIGHTS); m++) { Light l = GetAdditionalLight(m, P); c += a * l.color * saturate(dot(n, l.direction)); }
+                #endif
+                #if defined(_ADDITIONAL_LIGHTS) || defined(_CLUSTER_LIGHT_LOOP)
+                [branch] if (far < 420.0)                                       // lamps and landing lights on the ground
+                {
+                    InputData inputData = (InputData)0; inputData.positionWS = P; inputData.normalizedScreenSpaceUV = GetNormalizedScreenSpaceUV(i.positionCS);
+                    uint count = GetAdditionalLightsCount();
+                    LIGHT_LOOP_BEGIN(count)
+                        Light l = GetAdditionalLight(lightIndex, P); c += a * l.color * (l.distanceAttenuation * saturate(dot(n, l.direction)));
+                    LIGHT_LOOP_END
+                }
+                #endif
+                #if defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)
+                half h = 1.0 - ComputeFogIntensity(i.fogFactor);
+                #if defined(FOG_LINEAR)
+                h = max(h, smoothstep(0.80, 0.985, far * min(unity_FogParams.z, -1e-6) / -unity_FogParams.w));
+                #endif
+                float rise = saturate((P.y - GetCameraPositionWS().y) / max(far, 1.0)); half3 back = unity_FogColor.rgb;
+                if (_A3SkyMid.w > 0.5) back = lerp(back, lerp(_A3SkyMid.rgb, _A3SkyTop.rgb, smoothstep(0.10, 0.68, rise)), smoothstep(0.0, 0.19, rise));
+                h *= lerp(1.0, 0.86, smoothstep(120.0, 420.0, i.rel) * (1.0 - smoothstep(0.6, 0.95, h)));
+                c = lerp(c, back, h);
+                #endif
+                return half4(c, 1);
+            }
+            #endif
+
             half4 Frag(Varyings i) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(i); UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
@@ -285,42 +413,7 @@ Shader "A3/Terrain"
                 int idx = (int)floor(saturate(i.uv.x) * 7.999) + 8 * (int)floor(saturate(i.uv.y) * 7.999);
 
                 #if defined(_A3_LITE)
-                {
-                    // Quest: one texture at two sizes for grain, colours from the mesh, plain sunlight. A tenth of the work.
-                    float far = distance(i.positionWS, GetCameraPositionWS());
-                    half3 a = pal; float3 n = nW; half gloss = 0;
-                    if (i.uv.x > 5.0)
-                    {
-                        half desert = saturate(i.uv.x - 10.0), swamp = saturate(i.uv.y);
-                        if (_Horizon > 0.5 && i.rel < 0.0) { a = lerp(_WaterFar.rgb, half3(0.030, 0.036, 0.018), swamp); n = float3(0, 1, 0); gloss = 1; }
-                        else
-                        {
-                            half g1 = dot(SAMPLE_TEXTURE2D(_GrassTex, sampler_GrassTex, i.positionWS.xz * _Tiling).rgb, 0.333);
-                            half g2 = dot(SAMPLE_TEXTURE2D(_GrassTex, sampler_GrassTex, i.positionWS.xz * _Tiling * 0.11).rgb, 0.333);
-                            half mean = max(dot(_GrassMean.rgb, 0.333), 0.02);
-                            half grain = lerp(g2 / mean, g1 * g2 / (mean * mean), saturate(1.0 - far / 220.0));
-                            a = i.mix.rgb * _BaseColor.rgb * lerp(1.0, clamp(grain, 0.35, 1.8), 0.62 - 0.35 * desert);
-                            a = lerp(a, a * half3(0.62, 0.74, 0.60), i.mix.a * step(0.5, _Horizon));
-                            half rock = smoothstep(0.80, 0.62, nW.y + (g2 - mean) * 0.4) * lerp(1.0, step(60.0, i.rel), desert);
-                            a = lerp(a, lerp(half3(0.27, 0.26, 0.24), half3(0.46, 0.29, 0.17), desert) * clamp(grain, 0.5, 1.6), rock);
-                            a = lerp(a, half3(0.80, 0.84, 0.90), smoothstep(250.0, 320.0, i.rel + (g2 - mean) * 160.0) * smoothstep(0.55, 0.75, nW.y) * (1.0 - desert));
-                            a = lerp(a, half3(0.60, 0.52, 0.36), (1.0 - smoothstep(0.4, 1.8, i.rel)) * (1.0 - swamp) * smoothstep(0.0004, 0.004, 1.0 - nW.y));
-                        }
-                    }
-                    Light sun = GetMainLight(TransformWorldToShadowCoord(i.positionWS));
-                    half3 c = a * (SampleSH(n) + sun.color * saturate(dot(n, sun.direction)) * sun.shadowAttenuation);
-                    #if defined(FOG_LINEAR) || defined(FOG_EXP) || defined(FOG_EXP2)
-                    half h = 1.0 - ComputeFogIntensity(i.fogFactor);
-                    #if defined(FOG_LINEAR)
-                    h = max(h, smoothstep(0.80, 0.985, far * min(unity_FogParams.z, -1e-6) / -unity_FogParams.w));
-                    #endif
-                    float rise = saturate((i.positionWS.y - GetCameraPositionWS().y) / max(far, 1.0));
-                    half3 back = unity_FogColor.rgb;
-                    if (_A3SkyMid.w > 0.5) back = lerp(back, _A3SkyMid.rgb, smoothstep(0.0, 0.19, rise));
-                    c = lerp(c, back, h);
-                    #endif
-                    return half4(c, 1);
-                }
+                return QuestGround(i, nW, pal, idx);
                 #endif
 
                 // palette index -> layer weights

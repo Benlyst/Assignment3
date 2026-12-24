@@ -165,7 +165,7 @@ namespace A3
             thrLbl = UIKit.Label("ThrLbl", tb.transform, new Vector2(0.5f, 1), new Vector2(2, -12), new Vector2(44, 16), "THR", 12, HudLabel, 4f, TextAlignmentOptions.Center);
 
             // Yoke position (bottom centre): small and faint.
-            var yk = UIKit.GlassPanel("Yoke", h, new Vector2(0.5f, 0), new Vector2(0, 24), new Vector2(76, 76), HudGlass, new Vector2(0.5f, 0));
+            var yk = yokeBox = UIKit.GlassPanel("Yoke", h, new Vector2(0.5f, 0), new Vector2(0, 24), new Vector2(76, 76), HudGlass, new Vector2(0.5f, 0));
             UIKit.Img("H", yk.transform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(60, 1), new Color(1, 1, 1, 0.22f));
             UIKit.Img("V", yk.transform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1, 60), new Color(1, 1, 1, 0.22f));
             yokeDot = UIKit.Img("Dot", yk.transform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(10, 10), HudCyan, A3Sprites.Circle).rectTransform;
@@ -417,9 +417,11 @@ namespace A3
             w.tabItems[page] = new Tab { bg = bg, bar = bar, label = lbl };
         }
 
+        bool InHeli => heli && heli.Flying;
         void ShowPage(Window w, string page)
         {
-            foreach (var kv in w.pages) kv.Value.SetActive(kv.Key == page);
+            string shown = page == "Actions" && InHeli ? "Helicopter" : page;
+            foreach (var kv in w.pages) kv.Value.SetActive(kv.Key == shown);
             foreach (var kv in w.tabItems)
             {
                 bool on = kv.Key == page;
@@ -515,8 +517,8 @@ namespace A3
 
         void PlanRows(Window w)
         {
-            PlanRow(w, 0, "Aircraft", () => "Cessna 172");
-            PlanRow(w, 1, "Takeoff", () => new[] { "Cinematic", "On the runway", "From the apron" }[(int)A3Options.takeoff]);
+            PlanRow(w, 0, "Aircraft", () => InHeli ? "Robinson R44" : "Cessna 172");
+            PlanRow(w, 1, "Takeoff", () => InHeli ? "Helipad" : new[] { "Cinematic", "On the runway", "From the apron" }[(int)A3Options.takeoff]);
             PlanRow(w, 2, "Weather", () => A3Options.WeatherChoiceNames[A3Options.WeatherChoice]);
             PlanRow(w, 3, "Time", () => A3Options.TimeNames[(int)A3Options.time]);
             PlanRow(w, 4, "Waypoint", () => "Runway " + A3Options.Runway.name);
@@ -582,6 +584,12 @@ namespace A3
             Tile(act, 512, 52, 232, "action_air", "Reset in the air", "Back to cruise", () => false, () => game.ResetInAir());
             Tile(act, 768, 52, 232, "action_cutscene", "Replay cutscene", "Takeoff from the apron", () => false, () => game.ReplayCutscene());
 
+            // the same tab while you fly the helicopter
+            var fly = Page(w, "Helicopter");
+            Section(fly, "Jump to", 0);
+            Tile(fly, 0, 52, 232, "action_runway", "Restart on helipad", "Ready to lift off again", () => false, () => heli.BackToPad(false));
+            Tile(fly, 256, 52, 232, "takeoff_taxi", "Get out at the airport", "Walk to the Cessna", () => false, () => heli.BackToPad(true));
+
             ConditionTiles(Page(w, "Conditions"));
 
             var tgt = Page(w, "Target");
@@ -619,7 +627,29 @@ namespace A3
             // the engine sound button sits in the same corner as the menu's title bar (its key keeps working)
             var sound = GameObject.Find("Plane Sound UI"); var soundCanvas = sound ? sound.GetComponent<Canvas>() : null;
             if (soundCanvas) soundCanvas.enabled = !on;
+            if (on) pauseWin.frame.Find("Subtitle").GetComponent<TMP_Text>().text = InHeli ? "ROBINSON R44 RAVEN II" : "CESSNA 172 SKYHAWK  ·  9M-XMU";
+            if (A3VR.On) ShowHud(!on);        // instruments and help card would shine through the menu
             pausePanel.SetActive(on); if (on) { ShowPage(pauseWin, "Actions"); RefreshMenus(); } }
+        Image yokeBox;
+        // the little box that shows where the stick is
+        public void ShowStick(bool on) { if (yokeBox && yokeBox.gameObject.activeSelf != on) yokeBox.gameObject.SetActive(on); }
+        // Headset: small print in the menus grows as far as its own space allows.
+        public void BiggerMenuText()
+        {
+            foreach (var w in new[] { setupWin, pauseWin })
+            {
+                if (w == null) continue;
+                var back = w.root.GetComponent<Image>(); if (back) { var c = back.color; c.a = Mathf.Max(c.a, 0.93f); back.color = c; }
+                foreach (var t in w.root.GetComponentsInChildren<TMP_Text>(true))
+                {
+                    if (t.name == "HintRight") t.text = A3VR.Say(t.text);
+                    if (t.enableAutoSizing) continue;
+                    float size = t.fontSize; if (t.rectTransform.rect.height < size * 2.2f) t.textWrappingMode = TextWrappingModes.NoWrap;
+                    t.fontSizeMin = size * 0.8f; t.fontSizeMax = size * (size < 20f ? 1.35f : 1.15f); t.enableAutoSizing = true;
+                }
+            }
+        }
+        public bool HelpShown => showHelp;
         public void ToggleHelp() { showHelp = !showHelp; helpTxt.transform.parent.gameObject.SetActive(showHelp); }
 
         // ------------------------------------------------------------ per-frame

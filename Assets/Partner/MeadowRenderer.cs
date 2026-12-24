@@ -10,8 +10,9 @@ namespace A3
     internal sealed class MeadowRenderer
     {
         const int Divisions = 6, Side = 16, Capacity = Side * Side;
-        const int Batch = 1023, MaxTufts = 8192;
-        const float Radius = 300f;
+        const int Batch = 1023;
+        static int MaxTufts => A3Quest.On ? 5600 : 8192;            // less grass on the headset
+        static float Radius => A3Quest.On ? 240f : 300f;
         readonly LowPolyWorld world;
         readonly Material material;
         readonly Mesh mesh;
@@ -121,7 +122,7 @@ namespace A3
             var eye = cam.transform.position;
             var center = Vector2Int.FloorToInt(new Vector2(eye.x,eye.z) / step);
             float radius = Radius * Mathf.Lerp(0.5f,1f,quality);
-            GeometryUtility.CalculateFrustumPlanes(cam,planes);
+            A3.LowPolyWorld.ViewPlanes(cam, planes);
             long deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 1500;
             int built = 0;
             foreach (var offset in offsets)

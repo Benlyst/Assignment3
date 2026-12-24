@@ -40,7 +40,8 @@ namespace A3
         public bool Letterbox { get; set; }
         float letterboxK, fadeAlpha;
         Color fadeColor = Color.black;
-        bool nearDoor;
+        bool nearDoor; R44Flight heli;
+        public bool NearDoor => nearDoor;
         Vector3 hangarPos; float hangarHeading;
         Transform beam;
         readonly List<Behaviour> disabledOnBoard = new List<Behaviour>();
@@ -123,8 +124,9 @@ namespace A3
                         var a = playerBody.position; a.y = 0; hnd.y = 0;
                         nearDoor = Vector3.Distance(a, hnd) < interactDistance;
                     }
-                    ui.SetPrompt(nearDoor ? "Press  E  to open the door" : "");
-                    ui.SetHint(nearDoor ? "" : "Flight test: walk to the left door of the Cessna on the apron");
+                    ui.SetPrompt(nearDoor ? "Press  E  to open the door" : A3Doors.Prompt);
+                    if (!heli) heli = FindAnyObjectByType<R44Flight>();
+                    if (!heli) ui.SetHint(nearDoor ? "" : "Flight test: walk to the left door of the Cessna on the apron");      // with a helicopter there, R44Flight writes the hint
                     if (k != null && k.eKey.wasPressedThisFrame && (nearDoor || !playerBody)) BeginBoarding();
                     break;
 
@@ -356,7 +358,9 @@ namespace A3
 
         public void SetPaused(bool p)
         {
-            if (CurrentState != State.Flying && p) return;
+            // the helicopter flies by itself, without this script's Flying state
+            bool inHeli = ui.heli && ui.heli.Flying && !ui.heli.InCutscene;
+            if (p && CurrentState != State.Flying && !inHeli) return;
             Paused = p;
             Time.timeScale = p ? 0f : 1f;
             AudioListener.pause = p;

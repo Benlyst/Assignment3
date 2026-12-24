@@ -13,6 +13,7 @@ class A3BuildRoof : IProcessSceneWithReport
     public void OnProcessScene(Scene scene, BuildReport report)
     {
         if (report == null) return;                       // pressing Play: A3Optimizer does it
+        if (report.summary.platform == UnityEditor.BuildTarget.Android) DropGrass(scene);
         var go = Resources.Load<GameObject>("A3Opt/RoofTilePanel_Low"); var low = go ? go.GetComponentInChildren<MeshFilter>().sharedMesh : null; if (!low) return;
         var seen = new HashSet<Vector3Int>(); int n = 0, doubles = 0;
         foreach (var root in scene.GetRootGameObjects())
@@ -26,5 +27,17 @@ class A3BuildRoof : IProcessSceneWithReport
                 { var r = mf.GetComponent<Renderer>(); if (r) r.enabled = false; doubles++; }
             }
         Debug.Log($"[A3] build: {n} roof panels swapped for the light one, {doubles} doubles hidden");
+    }
+
+    // The Quest never shows the 21,000 tufts of grass on the road's middle strip (A3Quest switches them off), but it still had to
+    // load every one of them before the first picture, which can freeze the start. So they stay out of the headset build.
+    static void DropGrass(Scene scene)
+    {
+        var fields = new List<GameObject>(); int tufts = 0;
+        foreach (var root in scene.GetRootGameObjects())
+            foreach (var t in root.GetComponentsInChildren<Transform>(true))
+                if (t.name == "Grass" && t.childCount > 0 && t.parent && t.parent.name.StartsWith("Middle Road Tree")) fields.Add(t.gameObject);
+        foreach (var g in fields) if (g) { tufts += g.GetComponentsInChildren<MeshFilter>(true).Length; Object.DestroyImmediate(g); }
+        Debug.Log($"[A3] build: {tufts} grass tufts left out of the headset build");
     }
 }

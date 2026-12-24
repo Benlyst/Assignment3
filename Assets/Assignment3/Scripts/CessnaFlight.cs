@@ -80,6 +80,7 @@ namespace A3
         public bool Grounded => Time.time - lastWheelContact < 0.15f;
         public bool Stalling { get; private set; }
         public bool IsKinematic => rb && rb.isKinematic;
+        public bool Braking => brakes;
         public Vector3 Velocity => rb ? rb.linearVelocity : Vector3.zero;
         public Vector3 KinematicVelocity { get; private set; }
 

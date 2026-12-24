@@ -9,6 +9,14 @@ namespace A3
     [DefaultExecutionOrder(10)] // Read this frame's visibility after WeatherSystem.Update.
     public partial class LowPolyWorld : MonoBehaviour
     {
+        /// <summary>What the camera can see. In a headset the two eyes together see wider than the flat camera says, so there the view is widened,
+        /// or things at the left and right edge would be missing.</summary>
+        public static void ViewPlanes(Camera c, Plane[] planes)
+        {
+            if (c.stereoEnabled) GeometryUtility.CalculateFrustumPlanes(Matrix4x4.Perspective(Mathf.Min(c.fieldOfView * 1.15f, 125f), Mathf.Max(c.aspect * 1.25f, 1.2f), c.nearClipPlane, c.farClipPlane) * c.worldToCameraMatrix, planes);
+            else GeometryUtility.CalculateFrustumPlanes(c, planes);
+        }
+
         public Transform focus;
         public Camera cam;
         public Material material;
@@ -284,7 +292,8 @@ namespace A3
                 var q = queue[queue.Count - 1]; queue.RemoveAt(queue.Count - 1);
                 // Visibility can shrink between scans when entering a cloud.
                 if ((ChunkCenter(q.c) - center).sqrMagnitude > fogEnd * fogEnd) continue;
-                Build(q.c, q.lod); n++;
+                double t0 = buildWatch.Elapsed.TotalMilliseconds; Build(q.c, q.lod); n++;
+                BuildMs = Mathf.Lerp(BuildMs, (float)(buildWatch.Elapsed.TotalMilliseconds - t0), Built++ == 0 ? 1f : 0.05f); int bl = Mathf.Clamp(q.lod, 0, 2); BuildMsBy[bl] += (float)(buildWatch.Elapsed.TotalMilliseconds - t0); BuildCount[bl]++;
             }
         }
 
@@ -352,6 +361,8 @@ namespace A3
             velocity.sqrMagnitude >= 9f && distance > view * 0.8f && distance > collisionRadius &&
             Vector2.Dot(offset, velocity) < 0f;
 
+        // how the building of the countryside keeps up (shown on the headset's help card)
+        public int Waiting => queue.Count; public float BuildMs { get; private set; } public int Built { get; private set; } internal readonly float[] BuildMsBy = new float[3]; internal readonly int[] BuildCount = new int[3];
         void Scan(Vector3 p)
         {
             var center = new Vector2(p.x, p.z);
@@ -887,7 +898,8 @@ namespace A3
             {
                 if (c)
                 {
-                    GeometryUtility.CalculateFrustumPlanes(c, frustum);
+                    // a headset sees further to the sides than the one flat camera Unity describes here
+                    ViewPlanes(c, frustum);
                     cullEye = c.transform.position;
                     cullK = c.pixelHeight / (2f * Mathf.Tan(c.fieldOfView * 0.5f * Mathf.Deg2Rad));   // pixels per unit at distance 1
                 }

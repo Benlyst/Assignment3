@@ -237,7 +237,7 @@ namespace A3
             Drawn = Calls = 0;
             if (!Ready || !cam) return;
             if (towers.Count > 4000) towers.Clear();
-            GeometryUtility.CalculateFrustumPlanes(cam, planes);
+            A3.LowPolyWorld.ViewPlanes(cam, planes);
             lNear.Clear(); lMid.Clear(); lFar.Clear(); lShadow.Clear(); lCable.Clear(); lOrange.Clear(); lWhite.Clear(); lRed.Clear(); close.Clear();
             var eye = cam.transform.position;
             var ac = AdaptiveCulling.Instance; float quality = ac ? ac.quality : 1f;

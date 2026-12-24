@@ -87,6 +87,7 @@ namespace A3
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             rb.maxAngularVelocity = 6f;
             PrepareCabin();
+            if (!GetComponent<R44Audio>()) gameObject.AddComponent<R44Audio>();
         }
 
         // ------------------------------------------------------------------ cabin: glass, eye point, lights, interior paint
@@ -240,7 +241,9 @@ namespace A3
                 else near = false;
                 return;
             }
-            if (InCutscene) return;
+            if (InCutscene || returning) return;
+            if (k.escapeKey.wasPressedThisFrame) game.SetPaused(!game.Paused);
+            if (game.Paused) return;
             if (k.cKey.wasPressedThisFrame && game.flightCam)
             {
                 var fc = game.flightCam;
@@ -269,8 +272,12 @@ namespace A3
             Collective = Mathf.MoveTowards(Collective, collectiveTarget, 1.2f * Time.deltaTime);
         }
         bool near;
+        // VR: a hand on the door gets you in as well
+        public Vector3 DoorWorld => DoorPoint;
+        public void GetIn() { if (near && !Flying && game && game.CurrentState == A3FlightGame.State.Walking) Board(); }
         // VR: the hands set these instead of the keyboard
         [System.NonSerialized] public bool externalInput; [System.NonSerialized] public Vector2 extStick; [System.NonSerialized] public float extPedal;
+        public bool RotorBrake => rotorBrake;
         public float CollectiveTarget { get => collectiveTarget; set => collectiveTarget = Mathf.Clamp01(value); }
 
         void LateUpdate()
@@ -289,7 +296,7 @@ namespace A3
                 game.ui.SetHint(!parked ? "" : EngineOn ? "I  engine off     X  get out" : RotorRpm01 > 0.02f ? "B  rotor brake     I  engine start     X  get out" : "I  engine start     X  get out");
             }
             else if (game.CurrentState == A3FlightGame.State.Walking)
-                game.ui.SetHint("Walk to the Cessna, or to the R44 helicopter on the helipad (H jumps straight in)");
+                game.ui.SetHint(game.NearDoor || A3Doors.Prompt != "" ? "" : "Walk to the Cessna, or to the R44 helicopter on the helipad (H jumps straight in)");
             Animate();
             UpdateCabinLights();
         }
@@ -475,6 +482,25 @@ namespace A3
             game.StepOut(DoorPoint + transform.right * 4f, transform.position + transform.right * 40f, switchedOff, rb);
             game.ui.ShowHud(false); game.ui.heli = null;
             game.ui.SetHint("");
+        }
+
+        // Pause menu: back to the airport from wherever you are, sitting in the helicopter or standing next to it.
+        bool returning;
+        public void BackToPad(bool stepOut)
+        {
+            if (game.Paused) game.SetPaused(false);
+            if (Flying && !InCutscene && !returning) StartCoroutine(Return(stepOut));
+        }
+        IEnumerator Return(bool stepOut)
+        {
+            returning = true;
+            yield return game.Fade(1f, 0.5f, Color.black);
+            ResetToPad();
+            if (stepOut) GetOut(); else if (A3VR.Instance) A3VR.Instance.Settle();
+            if (!stepOut && game.flightCam) game.flightCam.SnapChase();
+            yield return new WaitForSeconds(0.4f);
+            yield return game.Fade(0f, 0.6f, Color.black);
+            returning = false;
         }
 
         void ResetToPad()

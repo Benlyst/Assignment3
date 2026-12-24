@@ -8,6 +8,7 @@ Shader "A3/WaterLite"
         _DeepColor ("Deep", Color) = (0.015, 0.085, 0.13, 1)
         _FoamColor ("Foam", Color) = (0.85, 0.9, 0.92, 1)
         _Smoothness ("Smoothness", Range(0,1)) = 0.9
+        [NoScaleOffset][Normal] _NormalMap ("Ripples", 2D) = "bump" {}
     }
     SubShader
     {
@@ -28,6 +29,7 @@ Shader "A3/WaterLite"
                 half _Smoothness;
             CBUFFER_END
             float4 _A3Sea;
+            TEXTURE2D(_NormalMap); SAMPLER(sampler_NormalMap);
             struct A { float3 p : POSITION; float2 uv : TEXCOORD0; UNITY_VERTEX_INPUT_INSTANCE_ID };
             struct V { float4 cs : SV_POSITION; float3 ws : TEXCOORD0; half2 uv : TEXCOORD1; half fog : TEXCOORD2; UNITY_VERTEX_OUTPUT_STEREO };
             V Vert(A i)
@@ -43,6 +45,9 @@ Shader "A3/WaterLite"
                 half3 w = half3(cos(dot(p, float2(0.31, 0.17)) + t * 1.5 + sin(p.y * 0.05) * 2.0), cos(dot(p, float2(-0.52, 0.61)) + t * 2.1), cos(dot(p, float2(1.15, 0.72)) + t * 3.0 + sin(p.x * 0.11)));
                 half calm = saturate(1.0 - dist / 1400.0) * (1.0 - 0.85 * murk);
                 half3 n = normalize(half3((w.x * 0.045 + w.z * 0.03) * calm, 1.0, (w.y * 0.05 + w.x * 0.02) * calm));
+                // two sizes of ripples drifting across each other
+                half3 r1 = UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, p * 0.035 + t * float2(0.012, 0.007))) + UnpackNormal(SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, p.yx * 0.011 - t * float2(0.004, 0.006)));
+                n = normalize(n + half3(r1.x, 0, r1.y) * 0.16 * (1.0 - 0.6 * murk) * saturate(1.3 - dist / 2600.0));
                 half3 v = GetWorldSpaceNormalizeViewDir(i.ws);
                 Light sun = GetMainLight();
                 half3 body = lerp(_ShallowColor.rgb, _DeepColor.rgb, saturate(i.uv.x * 0.22));

@@ -23,28 +23,33 @@ public static class A3VRSetup
 
     // Materials made by scripts while playing (clouds, rain, glow, glass...) are unknown to the build, which would leave their shader
     // versions out. Playing once with "Preview Quest 3 Graphics" on writes small stand-ins that keep them in.
-    const string Keep = "Assets/Assignment3/Resources/A3Opt/Shader Versions";
-    static readonly List<(Shader shader, string[] words, int queue)> made = new List<(Shader, string[], int)>();
+    // They live inside one asset: loose .mat files are "repaired" by URP on import, which wiped the very keywords they were for.
+    const string Keep = "Assets/Assignment3/Resources/A3Opt/ShaderVersions.asset";
+    static readonly List<(Shader shader, string[] words, int queue, bool batched)> made = new List<(Shader, string[], int, bool)>();
     static void Remember()
     {
         made.Clear();
+        var shown = new HashSet<Material>(); foreach (var r in Object.FindObjectsByType<Renderer>(FindObjectsInactive.Include)) foreach (var m in r.sharedMaterials) if (m) shown.Add(m);
         foreach (var m in Resources.FindObjectsOfTypeAll<Material>())
-            if (m && m.shader && !EditorUtility.IsPersistent(m) && !m.shader.name.StartsWith("Hidden/") && (m.hideFlags & HideFlags.HideAndDontSave) == 0) made.Add((m.shader, m.shaderKeywords.OrderBy(w => w).ToArray(), m.renderQueue));
+            if (m && m.shader && (!EditorUtility.IsPersistent(m) || shown.Contains(m)) && !m.shader.name.StartsWith("Hidden/") && (m.hideFlags & HideFlags.HideAndDontSave) == 0) made.Add((m.shader, m.shaderKeywords.OrderBy(w => w).ToArray(), m.renderQueue, m.enableInstancing));
     }
     static void Write()
     {
         if (made.Count == 0) return;
-        if (!AssetDatabase.IsValidFolder(Keep)) AssetDatabase.CreateFolder(System.IO.Path.GetDirectoryName(Keep), System.IO.Path.GetFileName(Keep));
-        var have = new HashSet<string>(); int n = 0;
-        string Id(Shader sh, IEnumerable<string> w) => sh.name + "|" + string.Join(" ", w.OrderBy(x => x));
-        foreach (var g in AssetDatabase.FindAssets("t:Material", new[] { Keep })) { var m = AssetDatabase.LoadAssetAtPath<Material>(AssetDatabase.GUIDToAssetPath(g)); if (m && m.shader) have.Add(Id(m.shader, m.shaderKeywords)); }
-        foreach (var (sh, words, queue) in made)
+        var list = AssetDatabase.LoadAssetAtPath<A3ShaderVersions>(Keep);
+        if (!list) { list = ScriptableObject.CreateInstance<A3ShaderVersions>(); AssetDatabase.CreateAsset(list, Keep); }
+        var all = list.keep.Where(m => m && m.shader).ToList(); var have = new HashSet<string>(); int n = 0;
+        // "batched" matters as well: things drawn many at a time (trees, power lines) need their own version of the shader
+        string Id(Shader sh, IEnumerable<string> w, bool batched) => sh.name + "|" + string.Join(" ", w.OrderBy(x => x)) + (batched ? "|batched" : "");
+        foreach (var m in all) have.Add(Id(m.shader, m.shaderKeywords, m.enableInstancing));
+        foreach (var (sh, words, queue, batched) in made)
         {
-            if (!sh || !have.Add(Id(sh, words))) continue;
-            var m = new Material(sh) { shaderKeywords = words, renderQueue = queue };
-            AssetDatabase.CreateAsset(m, AssetDatabase.GenerateUniqueAssetPath($"{Keep}/{System.IO.Path.GetFileName(sh.name)}.mat")); n++;
+            if (!sh || !have.Add(Id(sh, words, batched))) continue;
+            var m = new Material(sh) { name = System.IO.Path.GetFileName(sh.name) + " " + all.Count, shaderKeywords = words, renderQueue = queue, enableInstancing = batched };
+            AssetDatabase.AddObjectToAsset(m, list); all.Add(m); n++;
         }
-        made.Clear(); AssetDatabase.SaveAssets(); if (n > 0) Debug.Log($"[A3] {n} new shader versions kept for the build ({have.Count} in all)");
+        made.Clear(); if (n == 0) return;
+        list.keep = all.ToArray(); EditorUtility.SetDirty(list); AssetDatabase.SaveAssets(); Debug.Log($"[A3] {n} new shader versions kept for the build ({all.Count} in all)");
     }
 
     static void OnPlay(PlayModeStateChange s)
@@ -86,10 +91,11 @@ public static class A3VRSetup
         void I(string n, int v) { var p = so.FindProperty(n); if (p != null) p.intValue = v; else Debug.LogWarning("[A3] no " + n); }
         void B(string n, bool v) { var p = so.FindProperty(n); if (p != null) p.boolValue = v; else Debug.LogWarning("[A3] no " + n); }
         void F(string n, float v) { var p = so.FindProperty(n); if (p != null) p.floatValue = v; else Debug.LogWarning("[A3] no " + n); }
-        B("m_RequireDepthTexture", false); B("m_RequireOpaqueTexture", false); B("m_SupportsHDR", false); I("m_MSAA", 4); F("m_RenderScale", 0.95f);
-        I("m_MainLightShadowmapResolution", 1024); F("m_ShadowDistance", 60f); I("m_ShadowCascadeCount", 1); B("m_SoftShadowsSupported", false);
-        I("m_AdditionalLightsPerObjectLimit", 3); B("m_AdditionalLightShadowsSupported", false); B("m_SupportsLightCookies", false); B("m_SupportDataDrivenLensFlare", false); B("m_SupportScreenSpaceLensFlare", false);
-        F("m_SmallMeshScreenPercentage", 0.9f); B("m_GPUResidentDrawerEnableOcclusionCullingInCameras", false);
+        B("m_RequireDepthTexture", false); B("m_RequireOpaqueTexture", false); B("m_SupportsHDR", true); B("m_AllowPostProcessAlphaOutput", false);      // or clouds get square edges on the headset
+         I("m_HDRColorBufferPrecision", 0); I("m_MSAA", 4); F("m_RenderScale", 1.3f);
+        I("m_MainLightShadowmapResolution", 4096); F("m_ShadowDistance", 340f); I("m_ShadowCascadeCount", 3); { var c3 = so.FindProperty("m_Cascade3Split"); if (c3 != null) c3.vector2Value = new Vector2(0.07f, 0.28f); } B("m_SoftShadowsSupported", true); I("m_SoftShadowQuality", 2);
+        I("m_AdditionalLightsPerObjectLimit", 8); B("m_AdditionalLightShadowsSupported", false); B("m_SupportsLightCookies", false); B("m_SupportDataDrivenLensFlare", false); B("m_SupportScreenSpaceLensFlare", false);
+        F("m_SmallMeshScreenPercentage", 0.35f); B("m_GPUResidentDrawerEnableOcclusionCullingInCameras", false);
         so.ApplyModifiedPropertiesWithoutUndo(); EditorUtility.SetDirty(urp);
 
         var qs = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/QualitySettings.asset")[0]);
@@ -98,11 +104,17 @@ public static class A3VRSetup
         if (at < 0) { at = levels.arraySize; levels.InsertArrayElementAtIndex(at); }
         var q = levels.GetArrayElementAtIndex(at);
         q.FindPropertyRelative("name").stringValue = "Quest"; q.FindPropertyRelative("customRenderPipeline").objectReferenceValue = urp;
-        q.FindPropertyRelative("anisotropicTextures").intValue = 1; q.FindPropertyRelative("lodBias").floatValue = 0.35f; q.FindPropertyRelative("vSyncCount").intValue = 0; q.FindPropertyRelative("antiAliasing").intValue = 4;
+        q.FindPropertyRelative("anisotropicTextures").intValue = 2; q.FindPropertyRelative("lodBias").floatValue = 0.9f; q.FindPropertyRelative("vSyncCount").intValue = 0; q.FindPropertyRelative("antiAliasing").intValue = 4;
         var map = qs.FindProperty("m_PerPlatformDefaultQuality"); bool found = false;
         for (int i = 0; i < map.arraySize; i++) { var e = map.GetArrayElementAtIndex(i); if (e.FindPropertyRelative("first").stringValue == "Android") { e.FindPropertyRelative("second").intValue = at; found = true; } }
         if (!found) { map.InsertArrayElementAtIndex(map.arraySize); var e = map.GetArrayElementAtIndex(map.arraySize - 1); e.FindPropertyRelative("first").stringValue = "Android"; e.FindPropertyRelative("second").intValue = at; }
         qs.ApplyModifiedPropertiesWithoutUndo();
+
+        // The weather uses linear haze, switched on by script. Unity's automatic setting looks at the saved scene, finds another kind
+        // there and leaves the linear one out of the build: ground and trees then lose their haze and the colour of the sky on the headset.
+        var gs = new SerializedObject(AssetDatabase.LoadAllAssetsAtPath("ProjectSettings/GraphicsSettings.asset")[0]);
+        gs.FindProperty("m_FogStripping").intValue = 1; gs.FindProperty("m_FogKeepLinear").boolValue = true; gs.FindProperty("m_FogKeepExp").boolValue = true; gs.FindProperty("m_FogKeepExp2").boolValue = false;
+        gs.ApplyModifiedPropertiesWithoutUndo();
 
         // OpenXR for the headset: only the Quest (not Google's Android XR as well), and a sharper middle than edges
         var xr = UnityEngine.XR.OpenXR.OpenXRSettings.GetSettingsForBuildTargetGroup(BuildTargetGroup.Android);
@@ -112,7 +124,7 @@ public static class A3VRSetup
             {
                 string t = f.GetType().Name;
                 if (t.StartsWith("AndroidXRSupport") && f.enabled) { f.enabled = false; EditorUtility.SetDirty(f); }
-                if ((t == "FoveatedRenderingFeature" || t == "MetaQuestFeature") && !f.enabled) { f.enabled = true; EditorUtility.SetDirty(f); }
+                if ((t == "FoveatedRenderingFeature" || t == "MetaQuestFeature" || t == "XrPerformanceSettingsFeature") && !f.enabled) { f.enabled = true; EditorUtility.SetDirty(f); }
             }
             var xs = new SerializedObject(xr); var api = xs.FindProperty("m_foveatedRenderingApi"); if (api != null) api.intValue = 1;      // the one that works with URP
             xs.ApplyModifiedPropertiesWithoutUndo(); EditorUtility.SetDirty(xr);
@@ -123,6 +135,7 @@ public static class A3VRSetup
         scenes.Insert(0, new EditorBuildSettingsScene(ScenePath, true)); EditorBuildSettings.scenes = scenes.ToArray();
         AssetDatabase.SaveAssets();
         Debug.Log("[A3] " + A3LightMeshTool.Build());
+        A3ClearNoseTool.Make();          // uses the light models that were just made
         Debug.Log("[A3] Quest build ready: quality level 'Quest' is the Android default, " + ScenePath + " is the first scene");
     }
 
@@ -137,54 +150,5 @@ public static class A3VRSetup
         System.IO.Directory.CreateDirectory("Builds");
         var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = new[] { ScenePath }, target = BuildTarget.Android, targetGroup = BuildTargetGroup.Android, locationPathName = "Builds/FlightSim.apk", options = BuildOptions.AutoRunPlayer | BuildOptions.CompressWithLz4 });
         Debug.Log($"[A3] Quest build {report.summary.result}: {report.summary.totalSize / 1048576} MB, {report.summary.totalErrors} errors, Builds/FlightSim.apk");
-    }
-
-    // ------------------------------------------------------------------ scene folders
-    // Only loose top-level objects move, and only into empty folders at the origin, so nothing changes place or loses a link.
-    static readonly (string folder, string[] starts)[] folders =
-    {
-        ("--- Terrain and Roads ---", new[] { "Terrain", "Huge Green Ground", "Aircraft Road", "Outside Road", "Road Line", "River Water", "Trees", "Outside Tree", "Office Right Grass", "Pedestrian Walk", "Middle Road Tree" }),
-        ("--- Buildings ---", new[] { "Aircraft Training Center", "Mechanic Station", "Building", "Office", "Fire Station", "Security Post", "Door", "Box ", "Chair", "Locker", "Cube", "Fence" }),
-        ("--- Runway and Helipads ---", new[] { "Runway_", "Approach_Lights", "Helipad", "Windsock" }),
-        ("--- Security and Doors ---", new[] { "Entrance", "Exit", "OfficeDoorTrigger", "Security Traffic", "SA_TrafficBarrier" }),
-        ("--- Lights ---", new[] { "Lighting", "Street Light", "Spot Light", "=== NIGHT" }),
-        ("--- Parked Vehicles ---", new[] { "Luggage-Car", "Tow", "Office Car", "Shop Car", "Passenger Aircraft", "Cessna_172" }),
-        ("--- Game Effects ---", new[] { "Autotime", "NightWindows", "PlaneBoarding", "PlaneSoundButton", "StreetLight", "SetupMenuIcons" }),
-    };
-    static readonly string[] keep = { "Cessna_172_A3 (Flyable)", "A3 Flight Game", "R44 Helicopter", "NestedParentArmature_Unpack", "MainCamera", "XR Origin" };
-
-    [MenuItem("Tools/Assignment 3/Tidy Scene Hierarchy")]
-    public static void Tidy()
-    {
-        if (Application.isPlaying) { Debug.LogWarning("[A3] stop Play mode first"); return; }
-        var scene = EditorSceneManager.GetActiveScene();
-        var roots = scene.GetRootGameObjects().ToList(); var byName = new Dictionary<string, Transform>();
-        foreach (var r in roots) if (folders.Any(f => f.folder == r.name)) byName[r.name] = r.transform;
-        int moved = 0; var left = new List<string>();
-        var game = Object.FindAnyObjectByType<A3FlightGame>(FindObjectsInactive.Include);
-        foreach (var r in roots)
-        {
-            if (byName.ContainsValue(r.transform) || keep.Any(k => r.name.StartsWith(k))) continue;
-            if (r.name == "A3 Flight Camera")
-            {
-                // left-overs of running the setup tool more than once: switched off, and nothing uses them
-                if (game && game.flightCam && game.flightCam.gameObject != r) { Undo.DestroyObjectImmediate(r); moved++; }
-                continue;
-            }
-            // the longest matching start wins ("StreetLight" the script holder, "Street Light" the lamp post)
-            string best = null; int len = 0;
-            foreach (var (folder, starts) in folders) foreach (var s in starts) if (s.Length > len && r.name.StartsWith(s, System.StringComparison.Ordinal)) { best = folder; len = s.Length; }
-            if (best == null) { left.Add(r.name); continue; }
-            if (!byName.TryGetValue(best, out var t)) { var g = new GameObject(best); Undo.RegisterCreatedObjectUndo(g, "Tidy"); byName[best] = t = g.transform; }
-            Undo.SetTransformParent(r.transform, t, "Tidy"); moved++;
-        }
-        // folders first, in the order of the list above
-        int k2 = 0; foreach (var r in scene.GetRootGameObjects().Where(o => keep.Any(k => o.name.StartsWith(k))).ToList()) r.transform.SetSiblingIndex(k2++);
-        foreach (var (folder, _) in folders) if (byName.TryGetValue(folder, out var t)) t.SetSiblingIndex(k2++);
-        // V already raises the flaps, so the engine sound button moves to U
-        foreach (var m in Object.FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Include))
-            if (m && m.GetType().Name == "PlaneSoundButton") { var so = new SerializedObject(m); var p = so.FindProperty("key"); if (p != null && p.intValue == (int)UnityEngine.InputSystem.Key.V) { p.intValue = (int)UnityEngine.InputSystem.Key.U; so.ApplyModifiedProperties(); } }
-        EditorSceneManager.MarkSceneDirty(scene); EditorSceneManager.SaveScene(scene);
-        Debug.Log($"[A3] tidy: {moved} objects sorted, {scene.rootCount} at the top level now. Not sorted: {(left.Count == 0 ? "none" : string.Join(", ", left))}");
     }
 }

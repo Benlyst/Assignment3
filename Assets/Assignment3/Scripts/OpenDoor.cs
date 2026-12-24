@@ -46,6 +46,51 @@ namespace A3Extras
         private bool handleTurned = true;
         private float handleProgress;
         private float progress;
+        private float restAt = 1f;     // how far open it stays, less than 1 after letting go of it by hand
+        private bool held;
+        private float heldAt;
+
+        // Used by A3Doors and A3VR (prompt on the screen, opening the door by hand in VR).
+        public static SwingDoor Chosen;     // with two doors side by side, only this one listens to O
+        public bool PlayerNear => playersInside > 0;
+        public bool UsesKey => pressOToOpen;
+        public bool InHand => held;
+        public bool IsOpen => open;
+        public float Progress => progress;
+        public float OpenAngle => openAngle;
+        public Vector3 Hinge => hinge;
+        public Transform[] Parts => parts;
+        public Vector3 HandlePoint
+        {
+            get
+            {
+                foreach (Transform h in handles)
+                {
+                    Renderer r = h != null ? h.GetComponentInChildren<Renderer>() : null;
+                    if (r != null) return r.bounds.center;
+                }
+                return hinge;
+            }
+        }
+        public void SetSeconds(float seconds) { secondsToOpen = Mathf.Max(0.1f, seconds); }
+
+        // The hand has the handle: 0 = shut, 1 = fully open.
+        public void Hold(float amount)
+        {
+            if (!held && progress <= 0f && doorSound != null) doorSound.Play();
+            held = true;
+            handleTurned = true;
+            heldAt = Mathf.Clamp01(amount);
+        }
+
+        // Stays where you let go of it, or falls shut when it was almost closed.
+        public void LetGo()
+        {
+            if (!held) return;
+            held = false;
+            open = progress > 0.12f;
+            restAt = open ? progress : 1f;
+        }
 
         private void Start()
         {
@@ -101,6 +146,7 @@ namespace A3Extras
         {
             if (open == value) return;
             open = value;
+            restAt = 1f;
 
             // Skip the handle step if the door is already moving.
             bool moving = progress > 0f && progress < 1f;
@@ -111,7 +157,15 @@ namespace A3Extras
 
         private void Update()
         {
-            if (pressOToOpen && playersInside > 0 && PressedO()) SetOpen(!open);
+            if (held)
+            {
+                handleProgress = Mathf.MoveTowards(handleProgress, 1f, Time.deltaTime / handleSeconds);
+                progress = Mathf.MoveTowards(progress, heldAt, 3f * Time.deltaTime);
+                Apply();
+                return;
+            }
+
+            if (pressOToOpen && playersInside > 0 && (Chosen == null || Chosen == this) && PressedO()) SetOpen(!open);
 
             if (!handleTurned)
             {
@@ -128,9 +182,9 @@ namespace A3Extras
 
             // Step 2: the door swings. The handle stays down for the first part of
             // opening, or until the door is shut, and then goes back up.
-            float target = open ? 1f : 0f;
+            float target = open ? restAt : 0f;
             if (Mathf.Approximately(progress, target) && handleProgress <= 0f) return;
-            bool releaseHandle = open ? progress >= 0.4f : progress <= 0f;
+            bool releaseHandle = open ? progress >= Mathf.Min(0.4f, restAt) : progress <= 0f;
             if (releaseHandle)
                 handleProgress = Mathf.MoveTowards(handleProgress, 0f, Time.deltaTime / handleSeconds);
             progress = Mathf.MoveTowards(progress, target, Time.deltaTime / secondsToOpen);
