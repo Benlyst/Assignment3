@@ -174,8 +174,13 @@ namespace A3
             CurrentState = State.Boarding;
             nearDoor = false; ui.SetPrompt(""); ui.SetHint("");
 
+            var boarding = FindAnyObjectByType<A3Extras.PlaneBoarding>();
+        if (boarding) yield return boarding.Play(this);
+        else
+        {
             yield return Animate(1.1f, x => parts.doorLeftDeg = Mathf.SmoothStep(0, doorOpenAngle, x));
             yield return new WaitForSeconds(0.3f);
+        }
             yield return Fade(1f, 0.8f, Color.black);
 
             if (playerRoot) playerRoot.SetActive(false);
