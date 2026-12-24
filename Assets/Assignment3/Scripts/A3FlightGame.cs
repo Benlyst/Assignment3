@@ -44,6 +44,10 @@ namespace A3
         Vector3 hangarPos; float hangarHeading;
         Transform beam;
         readonly List<Behaviour> disabledOnBoard = new List<Behaviour>();
+        Vector3 parkedPos; float parkedHeading;      // where the plane was left; "taxi yourself" starts from there
+        bool toldParked;
+        // Slow enough to climb out: under about 3 knots, wheels on the ground.
+        bool Parked => plane && plane.Grounded && !plane.IsKinematic && plane.GroundSpeed < 4f;
 
         void Start()
         {
@@ -74,7 +78,7 @@ namespace A3
                 var look = GetComponent<A3Look>() ? GetComponent<A3Look>() : gameObject.AddComponent<A3Look>();
                 look.plane = plane.transform; look.cam = flightCam ? flightCam.GetComponent<Camera>() : null;
                 plane.SetKinematic(true); plane.controlEnabled = false; plane.Crashed += OnCrashed;
-                hangarPos = plane.transform.position; hangarHeading = plane.transform.eulerAngles.y;
+                hangarPos = parkedPos = plane.transform.position; hangarHeading = parkedHeading = plane.transform.eulerAngles.y;
             }
             if (world) { world.enabled = false; world.controlFog = weather == null; }
             if (clouds) { clouds.focus = plane ? plane.transform : null; }
@@ -139,6 +143,12 @@ namespace A3
                         plane.SetMouseYoke(!plane.mouseYoke);
                         ui.Banner(plane.mouseYoke ? "Mouse yoke on (hold right mouse to look)" : "Keyboard flying (mouse looks around)", 2f);
                     }
+                    if (k.xKey.wasPressedThisFrame)
+                    {
+                        if (Parked) { StartCoroutine(GetOut()); break; }
+                        ui.Banner(plane.Grounded ? "Stop first: throttle down (Ctrl), hold B to brake" : "Land and stop first", 2f);
+                    }
+                    GetOutHint();
                     flightCam.lookNeedsRightMouse = plane.mouseYoke;
                     if (k.rKey.wasPressedThisFrame) ResetInAir();
                     if (k.hKey.wasPressedThisFrame) ui.ToggleHelp();
@@ -166,7 +176,14 @@ namespace A3
         // Same as pressing E at the door (used by tests, and later by the VR door handle).
         public void BeginBoarding()
         {
-            if (CurrentState == State.Walking) StartCoroutine(Board());
+            if (CurrentState != State.Walking) return;
+            // The boarding animation (PlaneBoarding, on main) switches the character's own scripts off for good and keeps it
+            // in a sitting pose. Remember what was on, so StepOut can put it back.
+            playerScripts.Clear();
+            if (playerBody) foreach (var m in playerBody.GetComponents<MonoBehaviour>()) if (m.enabled) playerScripts.Add(m);
+            if (!boardingPose) foreach (var m in FindObjectsByType<MonoBehaviour>(FindObjectsInactive.Exclude)) if (m.GetType().Name == "PlaneBoarding") boardingPose = m;
+            if (boardingPose) boardingPose.enabled = true;
+            StartCoroutine(Board());
         }
 
         IEnumerator Board()
@@ -174,8 +191,13 @@ namespace A3
             CurrentState = State.Boarding;
             nearDoor = false; ui.SetPrompt(""); ui.SetHint("");
 
+            var boarding = FindAnyObjectByType<A3Extras.PlaneBoarding>();
+        if (boarding) yield return boarding.Play(this);
+        else
+        {
             yield return Animate(1.1f, x => parts.doorLeftDeg = Mathf.SmoothStep(0, doorOpenAngle, x));
             yield return new WaitForSeconds(0.3f);
+        }
             yield return Fade(1f, 0.8f, Color.black);
 
             if (playerRoot) playerRoot.SetActive(false);
@@ -205,6 +227,74 @@ namespace A3
             yield return Fade(0f, 0.8f, Color.black);
         }
 
+        void GetOutHint()
+        {
+            bool parked = Parked;
+            bool rolling = !parked && plane.Grounded && !plane.IsKinematic && plane.throttle < 0.15f && plane.GroundSpeed < A3Options.WorldScale * 20f;
+            ui.SetHint(parked && plane.throttle < 0.15f ? "X  get out" : rolling ? "Hold B to brake, then X to get out" : "");
+            if (!parked) { if (plane.GroundSpeed > 15f) toldParked = false; }
+            else if (!toldParked && flownSinceBoarding) { toldParked = true; ui.Banner("Landed  -  press X to get out", 4f); }
+            if (!plane.Grounded) flownSinceBoarding = true;
+        }
+        bool flownSinceBoarding;
+
+        // Shuts the engine down and puts the walking character next to the left door. The plane stays where it is.
+        IEnumerator GetOut()
+        {
+            CurrentState = State.Respawning;
+            plane.controlEnabled = false; plane.throttle = 0f; parts.engineRunning = false;
+            if (lights) lights.controlsEnabled = false;
+            ui.SetHint("");
+            yield return Fade(1f, 0.6f, Color.black);
+            plane.SetKinematic(true);
+            parkedPos = plane.transform.position; parkedHeading = plane.transform.eulerAngles.y;
+            ui.ShowHud(false);
+            flightCam.gameObject.SetActive(false);
+            var door = parts.DoorHandleWorld(true);
+            StepOut(door - plane.transform.right * 6f, plane.transform.position - plane.transform.right * 40f, disabledOnBoard, plane.GetComponent<Rigidbody>());
+            parts.doorLeftDeg = doorOpenAngle;
+            yield return new WaitForSeconds(0.2f);
+            CurrentState = State.Walking;
+            yield return Fade(0f, 0.7f, Color.black);
+            yield return new WaitForSeconds(0.8f);
+            if (CurrentState == State.Walking) yield return Animate(1.0f, x => parts.doorLeftDeg = Mathf.SmoothStep(doorOpenAngle, 0f, x));
+        }
+
+        // Back on foot (Cessna and R44): the character stands on whatever is under 'at', its cameras come back on, and the
+        // generated world now follows the character, so the ground is still there when you get out in a field.
+        readonly List<MonoBehaviour> playerScripts = new List<MonoBehaviour>();
+        MonoBehaviour boardingPose;
+        public void StepOut(Vector3 at, Vector3 lookAt, List<Behaviour> switchedOff, Rigidbody vehicle)
+        {
+            if (playerRoot) playerRoot.SetActive(true);
+            A3UI.DropSpareEventSystem();
+            if (boardingPose) boardingPose.enabled = false;                 // stops holding the character in the seat
+            foreach (var m in playerScripts) if (m) m.enabled = true;
+            playerScripts.Clear();
+            for (int i = switchedOff.Count - 1; i >= 0; i--)
+                if (switchedOff[i] && switchedOff[i].name == "Boarding Camera") { Destroy(switchedOff[i].gameObject); switchedOff.RemoveAt(i); }
+            foreach (var b in switchedOff) if (b) b.enabled = true;
+            Camera view = null; foreach (var b in switchedOff) if (b is Camera c && c && !view) view = c;
+            switchedOff.Clear();
+            if (playerBody)
+            {
+                float best = float.NegativeInfinity;
+                foreach (var h in Physics.RaycastAll(at + Vector3.up * 12f, Vector3.down, 60f, ~0, QueryTriggerInteraction.Ignore))
+                    if (h.rigidbody != vehicle && !h.transform.IsChildOf(playerBody) && h.point.y > best) best = h.point.y;
+                if (!float.IsNegativeInfinity(best)) at.y = best;
+                var cc = playerBody.GetComponent<CharacterController>();
+                if (cc) cc.enabled = false;
+                var dir = lookAt - at; dir.y = 0f;
+                playerBody.SetPositionAndRotation(at + Vector3.up * 0.15f, dir.sqrMagnitude > 0.1f ? Quaternion.LookRotation(dir) : playerBody.rotation);
+                Physics.SyncTransforms();
+                if (cc) cc.enabled = true;
+            }
+            var eye = view ? view : Camera.main;
+            if (world && playerBody) { world.focus = playerBody; if (eye) world.cam = eye; }
+            if (clouds && eye) { clouds.focus = playerBody; clouds.viewer = eye.transform; }
+            LockCursor(true);
+        }
+
         // ---------------------------------------------------------------- menu callbacks
         public void OnOptionsChanged()
         {
@@ -223,7 +313,9 @@ namespace A3
         IEnumerator Depart()
         {
             var rw = A3Options.Runway;
-            switch (A3Options.takeoff)
+            // in a headset nobody but you moves the camera, so the takeoff film becomes a normal takeoff
+            var takeoff = A3VR.On && A3Options.takeoff == TakeoffMode.Cinematic ? TakeoffMode.ManualRunway : A3Options.takeoff;
+            switch (takeoff)
             {
                 case TakeoffMode.Cinematic:
                     CurrentState = State.Cutscene;
@@ -243,7 +335,7 @@ namespace A3
                     break;
 
                 case TakeoffMode.ManualHangar:
-                    plane.PlaceOnGround(hangarPos, hangarHeading);
+                    plane.PlaceOnGround(parkedPos, parkedHeading);
                     parts.rpm01 = 0.35f;
                     BeginFlying($"Taxi to runway {rw.name}: throttle (Shift), steer (Q / E), brake (B)");
                     break;
@@ -253,6 +345,7 @@ namespace A3
         void BeginFlying(string message)
         {
             CurrentState = State.Flying;
+            flownSinceBoarding = toldParked = false;
             flightCam.allowLook = true;
             plane.controlEnabled = true;
             if (lights) lights.controlsEnabled = true;
@@ -292,6 +385,7 @@ namespace A3
 
         public void ReplayCutscene()
         {
+            if (A3VR.On) { RestartOnRunway(); return; }
             if (Paused) SetPaused(false);
             if (CurrentState != State.Flying) return;
             StartCoroutine(Replay());

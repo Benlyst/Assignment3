@@ -19,6 +19,10 @@ CBUFFER_START(UnityPerMaterial)
     half4 _GrassMean, _DryMean, _SoilMean, _RockMean, _SandMean, _SnowMean, _AsphaltMean;
     half4 _LayerSmoothnessA;   // grass, dry, soil, rock
     half4 _LayerSmoothnessB;   // sand, snow, asphalt, -
+    float _GroundY;            // world height of the plain / water surface
+    half _Cell;                // >= 0: use this palette cell everywhere (Unity Terrain has no palette UVs)
+    half _Horizon;             // 1 = the far ring (uv2.x = height above the plain, water is painted on)
+    half4 _WaterFar;           // water colour on the far ring
 CBUFFER_END
 
 TEXTURE2D(_GrassTex);   TEXTURE2D(_GrassNrm);

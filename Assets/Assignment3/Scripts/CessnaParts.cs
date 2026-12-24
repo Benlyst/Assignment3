@@ -16,6 +16,9 @@ namespace A3
         [Range(0, 1)] public float throttle;
         [Range(0, 30)] public float flapDegrees;
         [Range(0, 1)] public float rpm01;          // propeller speed 0..1
+        [Tooltip("Off = no fuel / ignition: the propeller runs down against the engine's compression and rocks to a stop.")]
+        public bool engineRunning = true;
+        [HideInInspector] public float airspeedMs;  // wind through the propeller (windmilling with a dead engine)
         public float doorLeftDeg, doorRightDeg;    // 0 = closed
         public bool onGround = true;
 
@@ -144,6 +147,28 @@ namespace A3
             discMat = new Material(shader) { name = "A3 propeller exposure" };
             mr.sharedMaterial = discMat;
             go.SetActive(false);
+        }
+
+        // Dead engine. Friction and air drag slow the shaft; below about 100 rpm it can no longer push a piston over
+        // compression (two per turn on a four-cylinder), so it is thrown back and rocks to rest between two of them.
+        float shaft;                                    // rad/s, + = normal direction
+        const float RestAngle = 50f;                    // where the blades park, degrees from vertical
+        void CoastDown(float dt)
+        {
+            const int steps = 10; dt = Mathf.Min(dt, 0.05f) / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                float phase = (-propAngle - RestAngle) * Mathf.Deg2Rad;
+                float compression = -62f * Mathf.Sin(2f * phase);
+                float wind = 0.62f * airspeedMs;                              // keeps it turning above roughly 60 kt
+                float drag = 13f + 0.28f * Mathf.Abs(shaft);
+                float push = compression + wind;
+                if (Mathf.Abs(shaft) < 0.4f && Mathf.Abs(push) < 13f) { shaft = 0f; return; }
+                shaft += push * dt;
+                float slow = drag * dt;
+                shaft = Mathf.Abs(shaft) <= slow ? 0f : shaft - Mathf.Sign(shaft) * slow;
+                propAngle = Mathf.Repeat(propAngle - shaft * Mathf.Rad2Deg * dt, 360f);
+            }
         }
 
         void OnDestroy()
@@ -288,7 +313,17 @@ namespace A3
 
             // Clockwise as seen by the pilot. Integrate true shaft phase even under blur.
             float rpm = 2700f * Mathf.Clamp01(rpm01);
-            propAngle = Mathf.Repeat(propAngle - rpm * 6f * Time.deltaTime, 360f);
+            if (engineRunning)
+            {
+                propAngle = Mathf.Repeat(propAngle - rpm * 6f * Time.deltaTime, 360f);
+                shaft = rpm * Mathf.PI / 30f;
+            }
+            else
+            {
+                CoastDown(Time.deltaTime);
+                rpm = Mathf.Abs(shaft) * 30f / Mathf.PI;
+                rpm01 = Mathf.Clamp01(rpm / 2700f);
+            }
             Spin("Propeller", Vector3.forward, propAngle);
             Spin("Spinner", Vector3.forward, propAngle);
             if (propDisc)
@@ -304,7 +339,7 @@ namespace A3
                     // Two blades repeat every half revolution. Average to a disc before
                     // a slow display can alias fast blades into flicker or backwards motion.
                     float sweep = Mathf.Clamp01(rpm * Mathf.Max(shutterSeconds, Time.deltaTime) / 30f);
-                    float average = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(290f, 1050f, rpm));
+                    float average = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(500f, 2300f, rpm));
                     // Once uniform, keep the polygon rim stable even at low display rates.
                     propDisc.localRotation = average >= 1f ? Quaternion.AngleAxis(-propAngle, Vector3.forward) : Quaternion.identity;
                     float light = RenderSettings.sun ? Mathf.Clamp01(RenderSettings.sun.intensity) : 1f;

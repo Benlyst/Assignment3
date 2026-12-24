@@ -228,9 +228,9 @@ namespace A3
                 (day * dayK + dusk * duskK) * ambK + night * nightK;
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
             RenderSettings.ambientIntensity = Mathf.Lerp(1f, ambBase * 0.25f, nightK) + flash * 0.8f;
-            RenderSettings.ambientSkyColor = Ambient(new Color(0.26f, 0.30f, 0.36f), new Color(0.15f, 0.13f, 0.20f), new Color(0.05f, 0.07f, 0.14f)) + Color.white * flash * 0.5f;
-            RenderSettings.ambientEquatorColor = Ambient(new Color(0.25f, 0.25f, 0.24f), new Color(0.17f, 0.12f, 0.11f), new Color(0.019f, 0.021f, 0.043f));
-            RenderSettings.ambientGroundColor = Ambient(new Color(0.15f, 0.135f, 0.11f), new Color(0.10f, 0.065f, 0.045f), new Color(0.006f, 0.008f, 0.014f));
+            RenderSettings.ambientSkyColor = Ambient(new Color(0.40f, 0.47f, 0.57f), new Color(0.20f, 0.18f, 0.27f), new Color(0.05f, 0.07f, 0.14f)) + Color.white * flash * 0.5f;
+            RenderSettings.ambientEquatorColor = Ambient(new Color(0.36f, 0.37f, 0.37f), new Color(0.22f, 0.16f, 0.15f), new Color(0.019f, 0.021f, 0.043f));
+            RenderSettings.ambientGroundColor = Ambient(new Color(0.21f, 0.195f, 0.16f), new Color(0.13f, 0.09f, 0.065f), new Color(0.006f, 0.008f, 0.014f));
             RenderSettings.reflectionIntensity = 0.6f * dayK + 0.35f * duskK + reflBase * 0.15f * nightK;
             var want = sky ? sky : (daySky ? daySky : originalSky);
             if (RenderSettings.skybox != want) RenderSettings.skybox = want;
@@ -268,6 +268,10 @@ namespace A3
                 sky.SetColor("_TopColor", SkyColor(new Color(0.15f, 0.29f, 0.56f), new Color(0.08f, 0.13f, 0.31f), new Color(0.035f, 0.05f, 0.15f)));
                 sky.SetColor("_MidColor", SkyColor(new Color(0.46f, 0.62f, 0.83f), new Color(0.32f, 0.40f, 0.65f), new Color(0.19f, 0.17f, 0.36f)));
                 sky.SetColor("_HorizonColor", fogC);
+                // the terrain fades into the sky behind it (A3/Terrain)
+                Vector4 skyMid = sky.GetColor("_MidColor").linear; skyMid.w = 1f;
+                Shader.SetGlobalVector("_A3SkyMid", skyMid);
+                Shader.SetGlobalVector("_A3SkyTop", sky.GetColor("_TopColor").linear);
                 float clear = (1f - cur.dark) * (1f - inside);
                 sky.SetFloat("_StarAmount", 0.36f * nightK * clear);
                 sky.SetVector("_Weather", new Vector4(duskK, nightK, clear, cur.dark));

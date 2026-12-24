@@ -12,10 +12,12 @@
 #include "HAW_Refraction.hlsl"
 #include "HAW_Caustics.hlsl"
 #include "HAW_SurfaceEffects.hlsl"
+#include "Assets/Assignment3/Shaders/A3WaterWaves.hlsl"   // A3: wind waves (inactive unless _A3Sea is set)
 
 struct Attributes
 {
     float4 positionOS : POSITION;
+    float2 a3Depth    : TEXCOORD0; // A3 world: x = water depth under the vertex, y = share of swamp
     float2 oceanRing  : TEXCOORD1; // generated ocean meshes: x = ring index
     UNITY_VERTEX_INPUT_INSTANCE_ID
 };
@@ -27,6 +29,7 @@ struct Varyings
     half3 normalWS    : TEXCOORD1;
     float4 screenPos  : TEXCOORD2;
     half crest        : TEXCOORD3; // 0..1 normalized wave height, for crest foam
+    float2 a3Depth    : TEXCOORD4;
     UNITY_VERTEX_OUTPUT_STEREO
 };
 
@@ -82,6 +85,8 @@ Varyings WaterVert(Attributes input)
     if (_HAW_SurfaceEffectsEnabled > 0.5)
         positionWS.y += HAW_SampleSurfaceEffectsLOD(positionWS).r;
 
+    output.a3Depth = input.a3Depth * step(0.001, _A3Sea.z);
+    positionWS.y += A3SeaLift(positionWS, input.a3Depth.x) * (1.0 - saturate(output.a3Depth.y));
     output.positionWS = positionWS;
     output.normalWS = normalWS;
     output.positionCS = TransformWorldToHClip(positionWS);
@@ -113,10 +118,17 @@ half4 WaterFrag(Varyings input) : SV_Target
     float rawDepth = SampleSceneDepth(screenUV);
     float3 sceneWS = HAW_ReconstructWorldPos(screenUV, rawDepth);
     float waterDepth = HAW_IsFarPlane(rawDepth) ? 1e4 : HAW_WaterDepth(input.positionWS, sceneWS);
+    // A3: with MSAA the depth at an object's edge can belong to something in FRONT of the water (the helicopter, a tree).
+    // That is not shallow water: without this check every silhouette over water gets a dotted white foam outline.
+    if (HAW_LinearEyeDepth(rawDepth) < -TransformWorldToView(input.positionWS).z - 0.25) waterDepth = 1e4;
 
     // Per-fragment view direction: ring triangles can be a kilometer long.
     half3 viewDirWS = SafeNormalize(GetWorldSpaceViewDir(input.positionWS));
     half3 normalWS = HAW_DetailNormal(input.positionWS, normalize(input.normalWS));
+    half seaFoam, seaCrest, seaRough;
+    half murk = saturate(input.a3Depth.y);                          // still, brown swamp water
+    A3SeaSurface(input.positionWS, input.a3Depth.x, normalWS, seaFoam, seaCrest, seaRough);
+    normalWS = normalize(lerp(normalWS, half3(0.0, 1.0, 0.0), murk * 0.80));
 
     float4 effects = 0.0;
     half effectsNoise = 1.0;
@@ -141,8 +153,11 @@ half4 WaterFrag(Varyings input) : SV_Target
     half4 baseColor = lerp(_ShallowColor, _DeepColor, depthT);
     // Aerated water: under add-on foam the water turns milky turquoise and opaque, also between the bubbles.
     baseColor = lerp(baseColor, half4(lerp(_ShallowColor.rgb, _FoamColor.rgb, 0.3), 1.0), (half)saturate(effects.a * 1.5) * 0.5);
+    // light shines through the thin tops of the waves
+    baseColor.rgb = lerp(baseColor.rgb, _ShallowColor.rgb, seaCrest * seaCrest * 0.22);
+    baseColor = lerp(baseColor, half4(0.030, 0.036, 0.016, lerp(0.70, 0.97, depthT)), murk * 0.92);
     half fresnel = HAW_Fresnel(normalWS, viewDirWS, _HorizonPower);
-    baseColor.rgb = lerp(baseColor.rgb, _HorizonColor.rgb, fresnel * _HorizonColor.a);
+    baseColor.rgb = lerp(baseColor.rgb, _HorizonColor.rgb, fresnel * _HorizonColor.a * (1.0 - 0.6 * murk));
 
 #if defined(_HAW_RECEIVE_SHADOWS)
     Light mainLight = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
@@ -150,7 +165,7 @@ half4 WaterFrag(Varyings input) : SV_Target
     Light mainLight = GetMainLight();
 #endif
     half3 color = HAW_StylizedDiffuse(baseColor.rgb, normalWS, mainLight);
-    color += HAW_StylizedSpecular(normalWS, viewDirWS, mainLight, _Smoothness, _SpecularColor.rgb);
+    color += HAW_StylizedSpecular(normalWS, viewDirWS, mainLight, lerp(_Smoothness, 0.55, seaRough), _SpecularColor.rgb);
 
 #if defined(_HAW_REFLECTIONS)
     // Environment reflection (reflection probes / skybox), stronger at grazing angles.
@@ -182,7 +197,14 @@ half4 WaterFrag(Varyings input) : SV_Target
         _ShoreWaveWidth, _ShoreWaveRange, _Time.y * _ShoreWaveSpeed + _ScrollPhase.z));
 #endif
     foam = max(foam, HAW_EffectsFoam((half)saturate(effects.a), effectsNoise));
-    foam *= _FoamColor.a;
+    if (seaFoam > 0.004)
+    {
+        // torn into bubbles by two scales of the foam texture, so whitecaps stay crisp close up
+        half lace = SAMPLE_TEXTURE2D(_FoamTexture, sampler_FoamTexture, input.positionWS.xz * 0.21).r * 0.55
+                  + SAMPLE_TEXTURE2D(_FoamTexture, sampler_FoamTexture, input.positionWS.zx * 0.67 + 0.3).r * 0.45;
+        foam = max(foam, saturate((seaFoam * 1.25 - (1.0 - lace)) * 3.0) * 0.8);
+    }
+    foam *= _FoamColor.a * (1.0 - 0.9 * murk);
     color = lerp(color, HAW_StylizedDiffuse(_FoamColor.rgb, normalWS, mainLight) * 1.6, foam);
     alpha = lerp(alpha, 1.0, foam);
 

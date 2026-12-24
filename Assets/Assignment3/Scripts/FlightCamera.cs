@@ -31,9 +31,12 @@ namespace A3
         [HideInInspector] public float shake;     // set by the weather (turbulence)
 
         [HideInInspector] public float lookYaw, lookPitch;
-        public Camera Cam { get; private set; }
+        // In VR the picture comes from the XR Origin; everything that asks for the flight camera gets that one.
+        [System.NonSerialized] public Camera vrCamera;
+        Camera own;
+        public Camera Cam => vrCamera ? vrCamera : own;
 
-        void Awake() { Cam = GetComponent<Camera>(); }
+        void Awake() { own = GetComponent<Camera>(); }
 
         const float Units = A3Options.WorldScale;
         // The aircraft is independently scaled (3.6 in FlightTest, versus 2.4 for the world).

@@ -59,3 +59,7 @@ crashlytics-buildid.txt
 /Assets/PolyOne.meta
 /Assets/HDRPDefaultResources/
 /Assets/HDRPDefaultResources.meta
+
+# Quest builds
+/[Bb]uilds/
+/.utmp/

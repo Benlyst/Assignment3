@@ -183,6 +183,7 @@ namespace A3
             transform.SetPositionAndRotation(pos, rot);
             rb.angularVelocity = Vector3.zero;
             pitchIn = rollIn = yawIn = 0;
+            parts.engineRunning = true; starter = 0f;
             yoke = Vector2.zero;
             lastPos = pos;
         }
@@ -245,9 +246,33 @@ namespace A3
             parts.pitch = pitchIn; parts.roll = rollIn; parts.yaw = yawIn;
             parts.throttle = throttle;
             parts.flapDegrees = Mathf.MoveTowards(parts.flapDegrees, flapStep * 10f, 4f * Time.deltaTime);   // electric flaps, ~7 s to full
-            float rpmTarget = 0.35f + 0.65f * throttle;                                      // engine spools up faster than it winds down
-            parts.rpm01 = Mathf.MoveTowards(parts.rpm01, rpmTarget, (rpmTarget > parts.rpm01 ? 0.9f : 0.45f) * Time.deltaTime);
+            if (k.iKey.wasPressedThisFrame) ToggleEngine();
+            parts.airspeedMs = Mathf.Max(0f, Airspeed) / A3Options.WorldScale;
+            if (starter > 0f)
+            {
+                // starter motor: jerks the propeller round, then the engine catches
+                starter -= Time.deltaTime;
+                parts.engineRunning = true;
+                parts.rpm01 = 0.05f + 0.018f * Mathf.Sin(Time.time * 26f);
+                if (starter <= 0f) parts.rpm01 = 0.12f;
+            }
+            else if (parts.engineRunning)
+            {
+                // Idle about 760 rpm. The propeller has inertia: it surges up quickly and sags down over a couple of seconds.
+                float rpmTarget = 0.28f + 0.72f * throttle;
+                float lag = rpmTarget > parts.rpm01 ? 2.6f : 1.15f;
+                parts.rpm01 = Mathf.Lerp(parts.rpm01, rpmTarget, 1f - Mathf.Exp(-lag * Time.deltaTime));
+            }
             parts.onGround = Grounded;
+        }
+
+        float starter;
+        public void ToggleEngine()
+        {
+            if (parts.engineRunning) { parts.engineRunning = false; starter = 0f; }
+            else starter = 1.1f;
+            var g = FindAnyObjectByType<A3FlightGame>();
+            if (g) g.Banner(parts.engineRunning || starter > 0f ? "Engine start" : "Engine off  -  I to restart", 2.5f);
         }
 
         static float Axis(bool pos, bool neg) => (pos ? 1f : 0f) - (neg ? 1f : 0f);
@@ -320,7 +345,7 @@ namespace A3
             float drag = parasiteK * flapDrag * v * v + induced * (1f - cushion * inducedDragReduction);
             if (v > 0.1f) rb.AddForce(-air / v * drag, ForceMode.Acceleration);
 
-            float thrust = throttle * maxThrust * Mathf.Clamp01(1f - Mathf.Max(0f, lv.z) / propSpeedLimit);
+            float thrust = (parts.engineRunning && starter <= 0f ? throttle : 0f) * maxThrust * Mathf.Clamp01(1f - Mathf.Max(0f, lv.z) / propSpeedLimit);
             rb.AddForce(transform.forward * thrust, ForceMode.Acceleration);
 
             // Sideslip grip (the fin in the air; the tyres on the ground)

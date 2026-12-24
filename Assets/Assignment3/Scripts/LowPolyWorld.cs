@@ -7,7 +7,7 @@ namespace A3
     // built in square chunks around the plane. The higher you fly, the further it reaches.
     // Everything uses one material with a small colour palette texture (one draw call per chunk).
     [DefaultExecutionOrder(10)] // Read this frame's visibility after WeatherSystem.Update.
-    public class LowPolyWorld : MonoBehaviour
+    public partial class LowPolyWorld : MonoBehaviour
     {
         public Transform focus;
         public Camera cam;
@@ -35,14 +35,33 @@ namespace A3
         [Range(1f, 1.6f)] public float horizonMountainScale = 1.35f;
         float HorizonRadius => RenderSettings.fogEndDistance;
         HorizonRing horizon;
+        [Tooltip("High-voltage lines with lattice towers across the countryside.")] public bool powerLines = true;
+        PowerLines power;
+        internal float NightBlend => nightBlend;
+        internal float AirportDistance(float x, float z) => DistToAirport(x, z);
+        internal bool IsBuiltUp(float x, float z) { var b = BiomeOf(ChunkAt(new Vector2(x, z))); return b == Biome.City || b == Biome.Town; }
+        readonly List<PowerLines.Clear> clearings = new List<PowerLines.Clear>();
+        // distance to the nearest tower and to the nearest cable, from the list gathered for this chunk
+        void PowerDistance(Vector2 p, out float tower, out float cable)
+        {
+            tower = cable = float.PositiveInfinity;
+            foreach (var c in clearings)
+            {
+                tower = Mathf.Min(tower, Mathf.Min(Vector2.Distance(p, c.a), Vector2.Distance(p, c.b)));
+                cable = Mathf.Min(cable, PowerLines.Distance(c, p));
+            }
+        }
 
         public bool controlFog = true;
+        [Tooltip("3D grass near the camera (off on the Quest).")] public bool grassBlades = true;
 
         Material landMat, waterMat, townLights;
         MeadowRenderer meadow;
         public int VisibleGrassTufts => meadow?.Count ?? 0;
         WeatherSystem meadowWeather;
         Vector2 meadowDrift;
+        static readonly int SeaId = Shader.PropertyToID("_A3Sea");
+        float seaState = 0.75f;
         static readonly int MeadowScroll = Shader.PropertyToID("_A3MeadowScroll");
         readonly List<Vector3> lightPoints = new List<Vector3>();
         readonly List<(int id, Color day, Color night)> waterColors = new List<(int, Color, Color)>();
@@ -166,8 +185,11 @@ namespace A3
         void OnDisable()
         {
             UnityEngine.Rendering.RenderPipelineManager.beginCameraRendering -= SetDepthRange;
+            Shader.SetGlobalVector(SeaId, Vector4.zero);
             horizon?.Release();
             horizon = null;
+            power?.Release();
+            power = null;
             foreach (var c in chunks.Values) if (c.go) { if (c.lights) Destroy(c.lights.sharedMesh); if (c.col) Destroy(c.col.sharedMesh); Destroy(c.go); }
             chunks.Clear();
             queue.Clear();
@@ -183,11 +205,12 @@ namespace A3
             {
                 meadowWeather = FindAnyObjectByType<WeatherSystem>();
                 var template = Resources.Load<Material>("A3Meadow");
-                if (template && template.shader.isSupported && SystemInfo.supportsInstancing && !TryGetComponent<GrassField>(out _))
+                if (grassBlades && template && template.shader.isSupported && SystemInfo.supportsInstancing && !TryGetComponent<GrassField>(out _))
                     meadow = new MeadowRenderer(this, template);
                 var palette = A3Palette.MakeTexture();
                 landMat = new Material(terrainMaterial ? terrainMaterial : material);
                 landMat.SetTexture("_BaseMap", palette);
+                landMat.SetFloat("_GroundY", groundY);
                 if (waterMaterial) waterMat = new Material(waterMaterial);
                 else
                 {
@@ -196,9 +219,20 @@ namespace A3
                     waterMat.SetFloat("_Smoothness", 0.93f);
                     waterMat.SetFloat("_Metallic", 0.1f);
                 }
+                // longer breakers on the beaches; the fine normal map only adds ripples on top of the real waves
+                void Water(string key, float value) { if (waterMat.HasProperty(key)) waterMat.SetFloat(key, value); }
+                Water("_ShoreWaveRange", 4.2f); Water("_ShoreWaveWidth", 0.32f); Water("_ShoreWaveSpeed", 0.18f);
+                Water("_NormalStrength", 0.32f); Water("_SurfaceFoamAmount", 0.02f);
                 CacheWater();
                 var shader = Resources.Load<Shader>("A3Shaders/A3NightLights");
                 if (shader) townLights = new Material(shader);
+            }
+            // Sea state follows the wind. The direction stays put: turning it would make every wave on the map jump.
+            {
+                float wind = meadowWeather ? meadowWeather.Wind.magnitude : 8f;
+                float want = Mathf.Lerp(0.75f, 1.8f, Mathf.InverseLerp(6f, 60f, wind));
+                seaState = Mathf.Lerp(seaState, want, 1f - Mathf.Exp(-0.4f * Time.deltaTime));
+                Shader.SetGlobalVector(SeaId, new Vector4(0.83f, 0.56f, seaState, Time.time));
             }
             if (meadowWeather)
             {
@@ -237,6 +271,7 @@ namespace A3
             StreamRoads(p);
             UpdateTraffic(p);
             DrawTrees(p);
+            (power ??= powerLines ? new PowerLines(this) : null)?.Draw(cam ? cam : Camera.main, p);
             meadow?.Draw(cam,p,meadowWeather ? meadowWeather.Wind : Vector3.zero);
 
             scanTimer -= Time.deltaTime;
@@ -250,6 +285,33 @@ namespace A3
                 // Visibility can shrink between scans when entering a cloud.
                 if ((ChunkCenter(q.c) - center).sqrMagnitude > fogEnd * fogEnd) continue;
                 Build(q.c, q.lod); n++;
+            }
+        }
+
+        // A Unity Terrain without any ground texture renders as Unity's grey checkerboard (the hills behind the airport
+        // fence). Give those the same ground as the generated world. Play mode only; the scene and terrain asset stay as they are.
+        public void DressBareTerrains()
+        {
+            if (!terrainMaterial) return;
+            Material m = null;
+            foreach (var t in FindObjectsByType<Terrain>(FindObjectsInactive.Exclude))
+            {
+                if (!t.terrainData) continue;
+                var layers = t.terrainData.terrainLayers; bool textured = false;
+                foreach (var l in layers) textured |= l && l.diffuseTexture;
+                Debug.Log($"[A3] terrain '{t.name}': {layers.Length} layers, {(textured ? "textured, left alone" : "no textures, using the world's ground")}");
+                if (textured) continue;
+                if (!m)
+                {
+                    m = new Material(terrainMaterial) { name = "A3 bare terrain" };
+                    m.SetTexture("_BaseMap", A3Palette.MakeTexture());
+                    m.SetFloat("_GroundY", groundY);
+                    m.SetFloat("_Cell", A3Palette.Grass);
+                }
+                t.materialTemplate = m;
+                t.drawInstanced = false;
+                t.basemapDistance = 20000f;
+                t.heightmapPixelError = Mathf.Min(t.heightmapPixelError, 3f);
             }
         }
 
@@ -346,7 +408,7 @@ namespace A3
         Vector2 ChunkCenter(Vector2Int c) => new Vector2((c.x + 0.5f) * chunkSize, (c.y + 0.5f) * chunkSize);
 
         // ------------------------------------------------------------------ building
-        enum Biome { Farm, Forest, Village, Town, City }
+        enum Biome { Farm, Forest, Village, Town, City, Desert, Swamp }
 
         struct House { public Vector3 pos; public float w, d, h, roof, yaw; public int wall, roofCol; public bool flat; }
         struct Tree { public Vector3 pos; public float h, r; public int col; public bool dense; }
@@ -370,7 +432,7 @@ namespace A3
             }
             if (ch.mf.sharedMesh) Destroy(ch.mf.sharedMesh);
             lightPoints.Clear();
-            buildTrees.Clear(); buildHouses.Clear(); buildPoles.Clear();
+            buildTrees.Clear(); buildHouses.Clear(); buildPoles.Clear(); buildNature.Clear();
             ch.mf.sharedMesh = MakeMesh(c, lod, out var colMesh, out ch.grass);
             if (ch.lights)
             {
@@ -385,7 +447,8 @@ namespace A3
             }
             ch.lod = lod;
             BuildPoles(c, ch, lod);
-            ch.models = buildTrees.Count > 0 || buildHouses.Count > 0 || buildPoles.Count > 0 ? MakeModels(c) : null;
+            BuildNature(c, lod);
+            ch.models = buildTrees.Count > 0 || buildHouses.Count > 0 || buildPoles.Count > 0 || buildNature.Count > 0 ? MakeModels(c) : null;
             ch.hgt = lastHgt; ch.hres = lastHres; ch.hmax = lastHmax;            // height field for terrain occlusion
             // Solid houses and trees near the plane (a single collider mesh of boxes per chunk).
             if (ch.col) { Destroy(ch.col.sharedMesh); Destroy(ch.col.gameObject); ch.col = null; }
@@ -406,6 +469,7 @@ namespace A3
             treeKinds.Clear(); houseKinds.Clear(); carKinds.Clear();
             largestTreeTris = 0;
             poleKind = MakeKind(polePrefab);
+            InitNature();
             if (carPrefabs != null) foreach (var pf in carPrefabs) { var k = MakeKind(pf); if (k != null) carKinds.Add(k); }
             if (housePrefabs != null) foreach (var pf in housePrefabs) { var k = MakeKind(pf); if (k != null) houseKinds.Add(k); }
             if (treePrefabs != null && System.Array.Exists(treePrefabs, prefab => prefab != null))
@@ -425,7 +489,7 @@ namespace A3
                 Debug.Log(sb.ToString());
             }
             useTreeViews = treeKinds.Count > 0 && treeKinds.TrueForAll(k => k.hasViews);
-            if (treeKinds.Count > 0 || houseKinds.Count > 0 || poleKind != null)
+            if (treeKinds.Count > 0 || houseKinds.Count > 0 || poleKind != null || natureKinds != null)
             {
                 // rebuild detail chunks so they switch from low-poly to real models
                 var redo = new List<Vector2Int>();
@@ -611,6 +675,13 @@ namespace A3
                 AddParts(pf.transform, near, k.lods[0]);
                 AddParts(pf.transform, far, k.lods[1]);
                 if (k.lods[0].Count == 0) return null;
+                return MeasureKind(k);
+            }
+        }
+
+        static TreeKind MeasureKind(TreeKind k)
+        {
+            {
                 bool any = false; var b = new Bounds();
                 foreach (var part in k.lods[0])
                 {
@@ -678,6 +749,11 @@ namespace A3
                 ml.Add(m);
             }
             if (poleKind != null && buildPoles.Count > 0) perKind[poleKind] = new List<Matrix4x4>(buildPoles);
+            foreach (var (kind, m) in buildNature)
+            {
+                if (!perKind.TryGetValue(natureKinds[kind], out var ml)) perKind[natureKinds[kind]] = ml = new List<Matrix4x4>();
+                ml.Add(m);
+            }
             // one instance per model, with its bounding sphere and the part matrices of both LODs
             var insts = new List<Inst>();
             foreach (var kv in perKind)
@@ -1123,7 +1199,7 @@ namespace A3
                             yield return 0;
                             var c = k * townCell + offset;
                             var b = BiomeOf(c);
-                            if (b == Biome.Forest || b == Biome.Farm || TouchesAirport(c)) continue;
+                            if ((b != Biome.Village && b != Biome.Town && b != Biome.City) || TouchesAirport(c)) continue;
                             var mid = ChunkCenter(c);
                             if (Excluded(mid.x, mid.y, chunkSize + roadW) || IsWater(mid.x, mid.y)) continue;
                             best = d;
@@ -1150,6 +1226,22 @@ namespace A3
                     yield return 1;
                 }
             }
+        }
+
+        readonly List<PowerLines.Clear> roadClear = new List<PowerLines.Clear>();
+        // Roads swing gently round a tower that stands in their way.
+        Vector2 AroundPylons(Vector2 p, Vector2 t)
+        {
+            roadClear.Clear();
+            (power ??= new PowerLines(this)).Around(p, 90f, roadClear);
+            foreach (var c in roadClear)
+            {
+                var d = p - c.a; float along = Vector2.Dot(d, t), lateral = Vector2.Dot(d, Left(t));
+                const float keep = 27f;
+                if (Mathf.Abs(along) > 90f || Mathf.Abs(lateral) >= keep) continue;
+                p += Left(t) * ((lateral >= 0f ? keep - lateral : -keep - lateral) * Mathf.Exp(-along * along / 1100f));
+            }
+            return p;
         }
 
         IEnumerable<int> FindRoute(Vector2Int a, Vector2Int b)
@@ -1198,7 +1290,8 @@ namespace A3
                         float slope = (H(next) - H(q)) / d;
                         var mid = p - (Vector2)dir * (d * 0.5f / dir.magnitude);
                         bool wet = k > 1 || IsWater(mid.x, mid.y);
-                        float g = cost[q] + d * (1 + 75 * slope * slope + (wet ? 7 : 0));
+                        Climate(p.x, p.y, out _, out float boggy);
+                        float g = cost[q] + d * (1 + 75 * slope * slope + (wet ? 7 : 0) + 5 * boggy);
                         if (cost.TryGetValue(next, out float prev) && g >= prev) break;
                         cost[next] = g;
                         parent[next] = q;
@@ -1237,6 +1330,7 @@ namespace A3
                 {
                     yield return 0;
                     var p = Vector2.Lerp(line[i-1], line[i], (float)j / count);
+                    if (powerLines) p = AroundPylons(p, (line[i] - line[i-1]).normalized);
                     if (TouchesAirport(ChunkAt(p))) yield break;
                     float ds = path.points.Count == 0 ? 0 : Vector2.Distance(path.points[path.points.Count-1], p);
                     float h = HeightAt(p.x, p.y);
@@ -1550,6 +1644,12 @@ namespace A3
             if ((b == Biome.City || b == Biome.Town || b == Biome.Village) && (wet > 1 || span > 28f || rel > 90f))
                 b = rel > 60f || span > 40f ? Biome.Forest : Biome.Farm;
             if (b == Biome.Farm && (rel > 140f || span > 70f)) b = Biome.Forest;
+            if (b == Biome.Farm || b == Biome.Forest)
+            {
+                var mid = ChunkCenter(c);
+                Climate(mid.x, mid.y, out float desert, out float swamp);
+                if (desert > 0.5f) b = Biome.Desert; else if (swamp > 0.5f && rel < 60f) b = Biome.Swamp;
+            }
             biomeCache[c] = b;
             return b;
         }
@@ -1611,6 +1711,14 @@ namespace A3
             float mMask = Smooth(3500f, 6500f, d) * Smooth(0.48f, 0.72f, Mathf.PerlinNoise(x * 0.00018f + 11f, z * 0.00018f + 7f));
             float ridge = 1f - Mathf.Abs(Fbm(x * 0.0011f + 3f, z * 0.0011f - 5f) * 2f - 1f);
             float h = hills + ridge * ridge * mountainHeight * peakScale * mMask;
+            if (mMask > 0.02f)
+            {
+                // gullies and spurs, stronger towards the ridge lines
+                float spur = 1f - Mathf.Abs(Mathf.PerlinNoise(x * 0.0043f + 51f, z * 0.0043f + 23f) * 2f - 1f);
+                float gully = 1f - Mathf.Abs(Mathf.PerlinNoise(x * 0.0097f + 7f, z * 0.0097f + 91f) * 2f - 1f);
+                h += ((spur - 0.62f) * 62f + (gully - 0.62f) * 24f) * mMask * ridge;
+            }
+            h = BiomeHeight(h, x, z, d, town, mMask);
             WaterMasks(x, z, out float river, out float valley, out float lake);
             h *= Mathf.Lerp(1f, 0.25f, valley);
             h = Mathf.Lerp(h, -6f, river);
@@ -1627,8 +1735,18 @@ namespace A3
             return baseCol;
         }
 
+        bool PixelGround => terrainMaterial;      // A3/Terrain picks rock, snow and beaches per pixel
+
         internal GrassField.Surface GrassSurface(Vector2Int c) =>
             chunks.TryGetValue(c, out var ch) && ch.lod >= 1 ? ch.grass : null;
+
+        // Tufts thin out one by one where green runs into dry grass or soil.
+        bool TuftGrows(float x, float z)
+        {
+            if (!PixelGround) return true;
+            float roll = Mathf.Abs(Mathf.Sin(x * 12.9898f + z * 78.233f) * 43758.5453f) % 1f;
+            return roll < Smooth(0.15f, 0.95f, MixAt(x, z).Green);
+        }
 
         public bool GrassAt(float x, float z, out float groundY)
         {
@@ -1637,8 +1755,13 @@ namespace A3
             var surface = GrassSurface(c);
             var p = new Vector3(x - c.x * chunkSize, 0, z - c.y * chunkSize);
             return surface != null && !Excluded(x, z) && surface.Sample(p, out groundY)
-                && groundY >= this.groundY + 1.2f && !OnRoad(c, p) && !IsWater(x, z);
+                && groundY >= this.groundY + 1.2f && !OnRoad(c, p) && !IsWater(x, z) && TuftGrows(x, z);
         }
+
+        // Ground under a vertex: tint (alpha = share of woodland) and the shares of desert and swamp. See LowPolyBiomes.cs.
+        struct GroundMix { public Color32 colour; public float desert, swamp; public float Green => (1f - Smooth(0.03f, 0.45f, desert)) * (1f - 0.4f * swamp); }
+        // uv.x >= 10 tells the shader "natural ground, mixed": x - 10 = share of desert, y = share of swamp.
+        static Vector2 MixUV(in GroundMix m) => new Vector2(10f + m.desert, m.swamp);
 
         Mesh MakeMesh(Vector2Int c, int lod, out Mesh collision, out GrassField.Surface grass)
         {
@@ -1680,7 +1803,9 @@ namespace A3
                         mask |= 1UL << (x * tiles + z);
                 }
             }
-            int res = mask != 0 ? 32 : lod == 1 ? 16 : 8;
+            // Hills and mountains keep a finer grid at every distance: their outline is what you see from far away.
+            float relief = lod == 1 ? 0f : HeightAt(wx + cs * 0.5f, wz + cs * 0.5f) - groundY;
+            int res = mask != 0 ? 32 : lod == 1 || relief > 45f ? 16 : 8;
             float cell = cs / res;
             var hgt = new float[res + 1, res + 1];
             grass = lod == 1 && biome != Biome.Town && biome != Biome.City
@@ -1694,6 +1819,18 @@ namespace A3
                     float h = (mask & (1UL << tile)) != 0 ? RoadGround(x, z) : HeightAt(x, z);
                     hgt[i, j] = h - (touchesAirport ? 0.3f : 0f);
                 }
+            // Smooth normals from the height field, with one extra ring of samples so neighbouring chunks match.
+            var nrm = new Vector3[res + 1, res + 1];
+            {
+                float H(int i, int j) => i >= 0 && j >= 0 && i <= res && j <= res ? hgt[i, j] : HeightAt(wx + i * cell, wz + j * cell) - (touchesAirport ? 0.3f : 0f);
+                for (int i = 0; i <= res; i++)
+                    for (int j = 0; j <= res; j++)
+                        nrm[i, j] = new Vector3(H(i - 1, j) - H(i + 1, j), 2f * cell, H(i, j - 1) - H(i, j + 1)).normalized;
+            }
+            var mix = PixelGround ? new GroundMix[res + 1, res + 1] : null;
+            if (mix != null)
+                for (int i = 0; i <= res; i++)
+                    for (int j = 0; j <= res; j++) mix[i, j] = MixAt(wx + i * cell, wz + j * cell);
             lastHmax = float.MinValue; foreach (var hv in hgt) lastHmax = Mathf.Max(lastHmax, hv);
             int fnx = 1, fnz = 1; int[] fieldCols = null; int[] fieldPick = null;
             if (biome == Biome.Farm)
@@ -1722,12 +1859,23 @@ namespace A3
                     var n2 = Vector3.Cross(p11 - p00, p10 - p00).normalized;
                     int first = GroundColour(col, (p00.y + p01.y + p11.y) / 3f, n1.y);
                     int second = GroundColour(col, (p00.y + p11.y + p10.y) / 3f, n2.y);
-                    // Keep the field's original ground colour, but include green pasture
-                    // in the grass mask after rock, snow and shore classification.
-                    grass?.Mark(i, j, first == A3Palette.FieldGreen ? A3Palette.Grass : first, n1.y,
+                    // Tufts may grow wherever some of the mix is green (GrassAt thins them out towards the other fields).
+                    if (PixelGround && grass != null)
+                    {
+                        float green = Mathf.Max(Mathf.Max(mix[i, j].Green, mix[i + 1, j].Green), Mathf.Max(mix[i, j + 1].Green, mix[i + 1, j + 1].Green));
+                        int Tuft(int face) => face == A3Palette.Rock || face == A3Palette.Snow || face == A3Palette.Sand ? face :
+                            green > 0.12f ? A3Palette.Grass : A3Palette.FieldBrown;
+                        grass.Mark(i, j, Tuft(first), n1.y, Tuft(second), n2.y);
+                    }
+                    else grass?.Mark(i, j, first == A3Palette.FieldGreen ? A3Palette.Grass : first, n1.y,
                         second == A3Palette.FieldGreen ? A3Palette.Grass : second, n2.y);
-                    mb.Tri(p00, p01, p11, first, Vector3.up);
-                    mb.Tri(p00, p11, p10, second, Vector3.up);
+                    if (PixelGround)
+                        mb.GroundCell(p00, p01, p11, p10, nrm[i, j], nrm[i, j + 1], nrm[i + 1, j + 1], nrm[i + 1, j], mix[i, j], mix[i, j + 1], mix[i + 1, j + 1], mix[i + 1, j]);
+                    else
+                    {
+                        mb.GroundTri(p00, p01, p11, nrm[i, j], nrm[i, j + 1], nrm[i + 1, j + 1], first);
+                        mb.GroundTri(p00, p11, p10, nrm[i, j], nrm[i + 1, j + 1], nrm[i + 1, j], second);
+                    }
                     if (cbTerrain != null && (i % 2 == 0) && (j % 2 == 0))
                     {
                         int i2 = Mathf.Min(i + 2, res), j2 = Mathf.Min(j + 2, res);
@@ -1736,11 +1884,46 @@ namespace A3
                         cbTerrain.Tri(q00, q01, q11, 0, Vector3.up); cbTerrain.Tri(q00, q11, q10, 0, Vector3.up);
                     }
                 }
+            // Skirts hide the hairline gaps between chunks of different resolution.
+            if (lod == 0 && lastHmax - groundY > 20f)
+            {
+                var drop = Vector3.down * 14f;
+                for (int k = 0; k < res; k++)
+                {
+                    Edge(0, k, 0, k + 1); Edge(res, k + 1, res, k); Edge(k + 1, 0, k, 0); Edge(k, res, k + 1, res);
+                }
+                void Edge(int ai, int aj, int bi, int bj)
+                {
+                    var a = new Vector3(ai * cell, hgt[ai, aj], aj * cell); var b = new Vector3(bi * cell, hgt[bi, bj], bj * cell);
+                    var outN = Vector3.Cross(b - a, Vector3.up);
+                    if (Vector3.Dot(outN, (a + b) * 0.5f - new Vector3(cs * 0.5f, a.y, cs * 0.5f)) < 0f) outN = -outN;
+                    mb.GroundQuad(a, b, b + drop, a + drop, nrm[ai, aj], nrm[bi, bj], baseGround, outN);
+                    if (mix != null) mb.TagGround(4, mix[ai, aj]);
+                }
+            }
             MeshBuilder water = null;
             if (anyWater && !touchesAirport)
             {
                 water = new MeshBuilder();
-                water.Ground(0, cs, 0, cs, groundY, A3Palette.Water);
+                // A grid, so the waves have something to bend: fine near the player, coarse where they are drawn by the shader only.
+                // uv.x carries the water depth, so waves die out on the beach.
+                int wr = lod >= 1 ? 32 : 8;
+                Climate(wx, wz, out _, out float s00); Climate(wx + cs, wz, out _, out float s10); Climate(wx, wz + cs, out _, out float s01); Climate(wx + cs, wz + cs, out _, out float s11);
+                float Murk(int i, int j) => Mathf.Lerp(Mathf.Lerp(s00, s10, i / (float)wr), Mathf.Lerp(s01, s11, i / (float)wr), j / (float)wr);
+                float ws = cs / wr;
+                float Depth(int i, int j)
+                {
+                    float u = i * res / (float)wr, w = j * res / (float)wr;
+                    int a = Mathf.Min((int)u, res - 1), b = Mathf.Min((int)w, res - 1); u -= a; w -= b;
+                    return groundY - Mathf.Lerp(Mathf.Lerp(hgt[a, b], hgt[a + 1, b], u), Mathf.Lerp(hgt[a, b + 1], hgt[a + 1, b + 1], u), w);
+                }
+                for (int i = 0; i < wr; i++)
+                    for (int j = 0; j < wr; j++)
+                    {
+                        float d00 = Depth(i, j), d10 = Depth(i + 1, j), d01 = Depth(i, j + 1), d11 = Depth(i + 1, j + 1);
+                        if (Mathf.Max(Mathf.Max(d00, d10), Mathf.Max(d01, d11)) < -3f) continue;       // dry land
+                        water.WaterCell(i * ws, j * ws, ws, groundY, d00, d01, d11, d10, Murk(i, j), Murk(i, j + 1), Murk(i + 1, j + 1), Murk(i + 1, j));
+                    }
             }
 
             var houses = new List<House>();
@@ -1828,7 +2011,11 @@ namespace A3
                         trees.Add(new Tree { pos = alongX ? new Vector3(u, y0, off) : new Vector3(off, y0, u), h = R(10, 15), r = R(3.5f, 5f), col = A3Palette.Leaf });
                 }
             }
-            else if (biome == Biome.Forest)
+            // Woods thin out over their edge instead of stopping at a chunk border.
+            float woodMax = 0f;
+            if (biome == Biome.Farm) for (int i = 0; i < 9; i++) woodMax = Mathf.Max(woodMax, WoodShare(wx + (i % 3) * 0.5f * cs, wz + (i / 3) * 0.5f * cs));
+            bool highWood = biome == Biome.Forest && HeightAt(wx + cs * 0.5f, wz + cs * 0.5f) - groundY > 80f;
+            if (biome == Biome.Forest || woodMax > 0.02f)
             {
                 // dense woods with clearings: many trees, kept only where the forest noise says "wood"
                 int n = lod == 1 ? Ri(280, 340) : Ri(110, 150);
@@ -1837,11 +2024,14 @@ namespace A3
                     var t = RandomTree(R, Ri, cs, y0);
                     float fx = wx + t.pos.x, fz = wz + t.pos.z;
                     if (Mathf.PerlinNoise(fx * 0.0075f + 3.1f, fz * 0.0075f + 7.7f) < 0.33f) continue;
+                    if (!highWood && WoodShare(fx, fz) < Mathf.Abs(Mathf.Sin(fx * 12.9898f + fz * 78.233f) * 43758.5453f) % 1f) continue;
                     t.dense = true; trees.Add(t);
                 }
             }
 
-            // --- Emit buildings and trees (skip anything inside the airport area or on a road)
+            // --- Emit buildings and trees (skip anything inside the airport area, on a road or under a power line)
+            clearings.Clear();
+            if (powerLines) (power ??= new PowerLines(this)).Around(new Vector2(wx + cs * 0.5f, wz + cs * 0.5f), cs * 0.75f, clearings);
             var cb = solid ? new MeshBuilder() : null;
             for (int k = 0; k < houses.Count; k++)
             {
@@ -1850,6 +2040,12 @@ namespace A3
                 float clearance = 9f + Mathf.Max(hs.w, hs.d) * 0.7f;
                 if (hs.flat ? NearestRoad(new Vector2(wx + hs.pos.x, wz + hs.pos.z), out _, out _, out _, clearance)
                             : !touchesAirport && OnRoad(c, hs.pos, clearance)) continue;
+                if (clearings.Count > 0)
+                {
+                    PowerDistance(new Vector2(wx + hs.pos.x, wz + hs.pos.z), out float tower, out float cable);
+                    float half = Mathf.Max(hs.w, hs.d) * 0.6f;
+                    if (tower < 22f + half || cable < 16f + half) continue;
+                }
                 if (!PlaceOnGround(wx, wz, ref hs.pos, 2.5f)) continue;
                 grass?.Block(hs.pos, clearance - 7f);
                 if (biome == Biome.Village || biome == Biome.Town || biome == Biome.City)
@@ -1871,7 +2067,16 @@ namespace A3
                 var t = trees[k];
                 if (Excluded(wx + t.pos.x, wz + t.pos.z)) continue;
                 if (!PlaceOnGround(wx, wz, ref t.pos, 4f)) continue;
+                if (clearings.Count > 0)
+                {
+                    // a cut through the woods, with a slightly uneven edge
+                    PowerDistance(new Vector2(wx + t.pos.x, wz + t.pos.z), out _, out float cable);
+                    if (cable < 25f + 6f * Mathf.PerlinNoise((wx + t.pos.x) * 0.05f, (wz + t.pos.z) * 0.05f)) continue;
+                }
+                // ragged tree line below the snow
+                if (t.pos.y - groundY > 215f + 60f * Mathf.PerlinNoise((wx + t.pos.x) * 0.02f, (wz + t.pos.z) * 0.02f)) continue;
                 if (!touchesAirport && OnRoad(c, t.pos)) continue;
+                if (!TreeGrows(wx + t.pos.x, wz + t.pos.z, Mathf.Abs(Mathf.Sin((wx + t.pos.x) * 39.346f + (wz + t.pos.z) * 11.135f) * 24634.63f) % 1f)) continue;
                 trees[validTrees++] = t;
             }
             trees.RemoveRange(validTrees, trees.Count - validTrees);
@@ -2093,20 +2298,27 @@ namespace A3
             new Tree { pos = new Vector3(R(4, cs - 4), y0, R(4, cs - 4)), h = R(11, 20), r = R(3.5f, 6f), col = Ri(0, 3) == 0 ? A3Palette.Leaf2 : A3Palette.Leaf };
 
         // ------------------------------------------------------------------ mesh helper
+        // The land beyond the streamed chunks: one ring mesh around the player with the same height function and the
+        // same ground shader (smooth normals, per-pixel rock and snow), so mountains look finished before their chunks load.
         sealed class HorizonRing
         {
-            const int Sectors = 64, Bands = 28;
+            const int Sectors = 288, Bands = 56, Rows = Bands + 1;
             const float Snap = 250f;
             readonly LowPolyWorld world;
-            readonly Mesh mesh = new Mesh { name = "Horizon" };
-            readonly MeshBuilder builder = new MeshBuilder();
-            readonly Vector3[] previous = new Vector3[Sectors];
-            readonly Vector3[] current = new Vector3[Sectors];
+            readonly Mesh mesh = new Mesh { name = "Horizon", indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
+            readonly Vector3[] pos = new Vector3[Rows * Sectors];
+            readonly float[] rel = new float[Rows * Sectors];
+            readonly GroundMix[] mix = new GroundMix[Rows * Sectors];
+            readonly Color32[] outC = new Color32[Bands * Sectors * 4];
+            readonly Vector3[] outV = new Vector3[Bands * Sectors * 4], outN = new Vector3[Bands * Sectors * 4];
+            readonly Vector2[] outU = new Vector2[Bands * Sectors * 4], outU2 = new Vector2[Bands * Sectors * 4];
+            readonly Vector3[] nrm = new Vector3[Rows * Sectors];
+            bool indexed;
             readonly Material surface;
             readonly Transform root;
             Vector3 center;
             float inner, outer, scale, uploadedRadius;
-            int row = Bands + 1;
+            int row = Rows;
 
             public HorizonRing(LowPolyWorld owner)
             {
@@ -2118,11 +2330,10 @@ namespace A3
                 var renderer = go.GetComponent<MeshRenderer>();
                 renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 renderer.receiveShadows = false;
-                surface = new Material(owner.material);
-                surface.SetTexture("_BaseMap", owner.landMat.GetTexture("_BaseMap"));
-                surface.SetFloat("_ReceiveShadows", 0f);
-                surface.EnableKeyword("_RECEIVE_SHADOWS_OFF");
+                surface = new Material(owner.landMat);
+                surface.SetFloat("_Horizon", 1f);
                 renderer.sharedMaterial = surface;
+                mesh.MarkDynamic();
             }
 
             public void Release()
@@ -2134,10 +2345,11 @@ namespace A3
 
             public void Tick(Vector3 focus)
             {
+                surface.SetColor("_WaterFar", Color.Lerp(new Color(0.09f, 0.21f, 0.28f), new Color(0.012f, 0.018f, 0.035f), world.nightBlend));
                 // Track continuous visibility changes without resampling every altitude change.
                 float radius = world.HorizonRadius;
                 if (uploadedRadius > 0f) FitRadius(radius);
-                if (row > Bands)
+                if (row >= Rows)
                 {
                     var snapped = new Vector3(Mathf.Round(focus.x / Snap) * Snap, 0f, Mathf.Round(focus.z / Snap) * Snap);
                     // Scan guarantees only 0.6 view behind a turn. Reserve half-diagonals
@@ -2152,14 +2364,14 @@ namespace A3
                     row = 0;
                 }
 
-                // Keep the last complete mesh in place while sampling uncached biomes.
-                double deadline = Time.realtimeSinceStartupAsDouble + 0.0012;
-                while (row <= Bands)
+                // Keep the last complete mesh in place while sampling. The very first one is built at once.
+                double deadline = Time.realtimeSinceStartupAsDouble + (uploadedRadius > 0f ? 0.0015 : 0.25);
+                while (row < Rows)
                 {
-                    BuildRow(row++);
-                    if (row <= Bands && Time.realtimeSinceStartupAsDouble >= deadline) return;
+                    SampleRow(row++);
+                    if (row < Rows && Time.realtimeSinceStartupAsDouble >= deadline) return;
                 }
-                builder.UploadRing(mesh);
+                Upload();
                 root.position = center;
                 uploadedRadius = outer;
                 FitRadius(radius);
@@ -2171,7 +2383,7 @@ namespace A3
                 root.localScale = new Vector3(ratio, 1f, ratio);
             }
 
-            void BuildRow(int index)
+            void SampleRow(int index)
             {
                 float radius = inner * Mathf.Pow(outer / inner, index / (float)Bands);
                 float boost = outer > world.maxView ? Mathf.Lerp(1f, scale, Smooth(world.maxView, outer, radius)) : 1f;
@@ -2181,23 +2393,46 @@ namespace A3
                     float a = i * (2f * Mathf.PI / Sectors);
                     float x = radius * Mathf.Cos(a), z = radius * Mathf.Sin(a);
                     float h = world.SampleHeight(center.x + x, center.z + z, boost);
-                    current[i] = new Vector3(x, Mathf.Max(h, world.groundY) - sink, z);
+                    int k = index * Sectors + i;
+                    pos[k] = new Vector3(x, Mathf.Max(h, world.groundY) - sink, z);
+                    rel[k] = h - world.groundY;
+                    mix[k] = world.MixAt(x + center.x, z + center.z);
                 }
-                if (index > 0)
-                {
+            }
+
+            void Upload()
+            {
+                for (int r = 0; r < Rows; r++)
+                    for (int i = 0; i < Sectors; i++)
+                    {
+                        int i0 = (i + Sectors - 1) % Sectors, i1 = (i + 1) % Sectors, r0 = Mathf.Max(0, r - 1), r1 = Mathf.Min(Bands, r + 1);
+                        var n = Vector3.Cross(pos[r * Sectors + i1] - pos[r * Sectors + i0], pos[r1 * Sectors + i] - pos[r0 * Sectors + i]);
+                        nrm[r * Sectors + i] = (n.y < 0f ? -n : n).normalized;
+                    }
+                int v = 0;
+                for (int r = 0; r < Bands; r++)
                     for (int i = 0; i < Sectors; i++)
                     {
                         int j = (i + 1) % Sectors;
-                        var p = current[i] + center;
-                        var chunk = new Vector2Int(Mathf.FloorToInt(p.x / world.chunkSize), Mathf.FloorToInt(p.z / world.chunkSize));
-                        int grass = world.BiomeOf(chunk) == Biome.Forest ? A3Palette.GrassDark :
-                            (p.y > world.groundY + 65f ? A3Palette.FieldOlive : A3Palette.Grass);
-                        float slope = Vector3.Cross(previous[j] - previous[i], current[i] - previous[i]).normalized.y;
-                        int colour = world.GroundColour(grass, p.y + sink, slope);
-                        builder.Quad(previous[i], previous[j], current[j], current[i], colour, Vector3.up);
+                        int a = r * Sectors + i, b = r * Sectors + j, c = a + Sectors, d = b + Sectors;
+                        Put(v++, a); Put(v++, b); Put(v++, d); Put(v++, c);
                     }
+                mesh.SetVertices(outV); mesh.SetNormals(outN); mesh.SetUVs(0, outU); mesh.SetUVs(1, outU2); mesh.SetColors(outC);
+                if (!indexed)
+                {
+                    indexed = true;
+                    var t = new int[Bands * Sectors * 6];
+                    bool up = Vector3.Cross(outV[1] - outV[0], outV[2] - outV[0]).y > 0f;
+                    for (int q = 0, k = 0; q < Bands * Sectors; q++)
+                    {
+                        int o = q * 4;
+                        t[k++] = o; t[k++] = o + (up ? 1 : 2); t[k++] = o + (up ? 2 : 1);
+                        t[k++] = o; t[k++] = o + (up ? 2 : 3); t[k++] = o + (up ? 3 : 2);
+                    }
+                    mesh.SetTriangles(t, 0, false);
                 }
-                System.Array.Copy(current, previous, Sectors);
+                mesh.RecalculateBounds();
+                void Put(int o, int k) { outV[o] = pos[k]; outN[o] = nrm[k]; outU[o] = MixUV(mix[k]); outC[o] = mix[k].colour; outU2[o] = new Vector2(rel[k], 0f); }
             }
         }
 
@@ -2217,6 +2452,54 @@ namespace A3
                 int i = v.Count; var u = A3Palette.UV(col);
                 v.Add(a); v.Add(b); v.Add(c); v.Add(d);
                 for (int k = 0; k < 4; k++) { n.Add(nn); uv.Add(u); }
+                t.Add(i); t.Add(i + 1); t.Add(i + 2); t.Add(i); t.Add(i + 2); t.Add(i + 3);
+            }
+
+            // Terrain triangle seen from above, with its own vertex normals (smooth shading).
+            public void GroundTri(Vector3 a, Vector3 b, Vector3 c, Vector3 na, Vector3 nb, Vector3 nc, int col)
+            {
+                if (Vector3.Cross(b - a, c - a).y < 0f) { (b, c) = (c, b); (nb, nc) = (nc, nb); }
+                int i = v.Count; var u = A3Palette.UV(col);
+                v.Add(a); v.Add(b); v.Add(c); n.Add(na); n.Add(nb); n.Add(nc);
+                uv.Add(u); uv.Add(u); uv.Add(u);
+                t.Add(i); t.Add(i + 1); t.Add(i + 2);
+            }
+
+            readonly List<Color32> tint = new List<Color32>(4096);      // ground vertices only; they come first in the mesh
+
+            // One terrain cell, corners in order around it, every corner with its own mix.
+            public void GroundCell(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 na, Vector3 nb, Vector3 nc, Vector3 nd,
+                                   in GroundMix ma, in GroundMix mb, in GroundMix mc, in GroundMix md)
+            {
+                int i = v.Count;
+                v.Add(a); v.Add(b); v.Add(c); v.Add(d); n.Add(na); n.Add(nb); n.Add(nc); n.Add(nd);
+                uv.Add(MixUV(ma)); uv.Add(MixUV(mb)); uv.Add(MixUV(mc)); uv.Add(MixUV(md));
+                tint.Add(ma.colour); tint.Add(mb.colour); tint.Add(mc.colour); tint.Add(md.colour);
+                t.Add(i); t.Add(i + 1); t.Add(i + 2); t.Add(i); t.Add(i + 2); t.Add(i + 3);
+            }
+
+            // Marks the last 'count' vertices as mixed ground.
+            public void TagGround(int count, in GroundMix m)
+            {
+                for (int k = v.Count - count; k < v.Count; k++) uv[k] = MixUV(m);
+                while (tint.Count < v.Count) tint.Add(m.colour);
+            }
+
+            public void WaterCell(float x, float z, float s, float y, float d00, float d01, float d11, float d10, float m00, float m01, float m11, float m10)
+            {
+                int i = v.Count;
+                v.Add(new Vector3(x, y, z)); v.Add(new Vector3(x, y, z + s)); v.Add(new Vector3(x + s, y, z + s)); v.Add(new Vector3(x + s, y, z));
+                for (int k = 0; k < 4; k++) n.Add(Vector3.up);
+                uv.Add(new Vector2(d00, m00)); uv.Add(new Vector2(d01, m01)); uv.Add(new Vector2(d11, m11)); uv.Add(new Vector2(d10, m10));
+                t.Add(i); t.Add(i + 1); t.Add(i + 2); t.Add(i); t.Add(i + 2); t.Add(i + 3);
+            }
+
+            public void GroundQuad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 nab, Vector3 nbc, int col, Vector3 outward)
+            {
+                if (Vector3.Dot(Vector3.Cross(b - a, c - a), outward) < 0f) { (a, b) = (b, a); (c, d) = (d, c); (nab, nbc) = (nbc, nab); }
+                int i = v.Count; var u = A3Palette.UV(col);
+                v.Add(a); v.Add(b); v.Add(c); v.Add(d); n.Add(nab); n.Add(nbc); n.Add(nbc); n.Add(nab);
+                for (int k = 0; k < 4; k++) uv.Add(u);
                 t.Add(i); t.Add(i + 1); t.Add(i + 2); t.Add(i); t.Add(i + 2); t.Add(i + 3);
             }
 
@@ -2328,18 +2611,6 @@ namespace A3
                 }
             }
 
-            public void UploadRing(Mesh mesh)
-            {
-                mesh.SetVertices(v);
-                mesh.SetNormals(n);
-                mesh.SetUVs(0, uv);
-                mesh.SetTriangles(t, 0, true);
-                v.Clear();
-                n.Clear();
-                uv.Clear();
-                t.Clear();
-            }
-
             public int Count => v.Count;
 
             public void Append(MeshBuilder o)
@@ -2359,6 +2630,12 @@ namespace A3
                 var allV = new List<Vector3>(v); var allN = new List<Vector3>(n); var allUv = new List<Vector2>(uv);
                 if (second != null) { allV.AddRange(second.v); allN.AddRange(second.n); allUv.AddRange(second.uv); }
                 m.SetVertices(allV); m.SetNormals(allN); m.SetUVs(0, allUv);
+                if (tint.Count > 0)
+                {
+                    var cols = new List<Color32>(allV.Count); cols.AddRange(tint);
+                    while (cols.Count < allV.Count) cols.Add(new Color32(255, 255, 255, 255));
+                    m.SetColors(cols);
+                }
                 m.subMeshCount = 2;
                 m.SetTriangles(t, 0);
                 var t2 = new List<int>();

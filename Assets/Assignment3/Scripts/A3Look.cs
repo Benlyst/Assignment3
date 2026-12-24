@@ -27,20 +27,22 @@ namespace A3
         {
             BuildPost();
             TunePlanes();
+            var world = FindAnyObjectByType<LowPolyWorld>(FindObjectsInactive.Include);
+            if (world) world.DressBareTerrains();
             if (plane)
             {
                 if (!plane.GetComponent<WingtipVapour>()) plane.gameObject.AddComponent<WingtipVapour>();
                 var pg = new GameObject("A3 Reflection Probe");
-                pg.transform.SetParent(plane, false);
-                pg.transform.localPosition = new Vector3(0f, 1.6f, 0.5f);
+                pg.transform.SetParent(transform, false);
+                pg.transform.position = plane.position + Vector3.up * ProbeHeight;
                 probe = pg.AddComponent<ReflectionProbe>();
                 probe.mode = ReflectionProbeMode.Realtime;
                 probe.refreshMode = ReflectionProbeRefreshMode.ViaScripting;
                 probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
                 probe.resolution = 128;
-                probe.size = Vector3.one * 4000f;
+                probe.size = Vector3.one * 60000f;     // everything in view: its edge showed as a line across the water
                 probe.importance = 10;
-                probe.nearClipPlane = 20f;     // skip the plane itself
+                probe.nearClipPlane = 40f;     // skip the aircraft itself; the ground is always further down than this
                 probe.farClipPlane = 3000f;
                 probe.hdr = true;
             }
@@ -51,12 +53,38 @@ namespace A3
             if (cam && cam.isActiveAndEnabled)
             {
                 var d = cam.GetUniversalAdditionalCameraData();
-                if (d && !d.renderPostProcessing) { d.renderPostProcessing = true; d.antialiasing = UnityEngine.Rendering.Universal.AntialiasingMode.None; cam.allowMSAA = true; }
+                if (d && !d.renderPostProcessing && !A3Quest.On) d.renderPostProcessing = true;
             }
+            aaTimer -= Time.unscaledDeltaTime;
+            if (aaTimer <= 0f) { aaTimer = 0.5f; SmoothEdges(); }
             if (probe)
             {
                 probeTimer -= Time.deltaTime;
-                if (probeTimer <= 0f && (probeId < 0 || probe.IsFinishedRendering(probeId))) { probeTimer = 3f; probeId = probe.RenderProbe(); }   // every 3 s: re-rendering the world 5x a second was costly
+                if (probeTimer <= 0f && (probeId < 0 || probe.IsFinishedRendering(probeId))) { probeTimer = A3Quest.On ? 20f : 3f; PlaceProbe(); probeId = probe.RenderProbe(); }   // every 3 s: re-rendering the world 5x a second was costly
+            }
+        }
+
+        // Anti-aliasing: 4x MSAA (set in the URP asset) smooths the outlines of meshes, SMAA on top of it catches what MSAA
+        // can't see: cut-out leaves, shiny edges and shader detail. TAA is left out on purpose. It can't be combined with
+        // MSAA, and it smears spinning rotors and fast scenery. SMAA is skipped in a headset, where MSAA alone is the norm.
+        float aaTimer;
+        const float ProbeHeight = 45f;
+        // Above whoever is looking, so the water reflects the sky and hills over there and not the hangar next to a parked plane.
+        void PlaceProbe()
+        {
+            var c = cam && cam.isActiveAndEnabled ? cam : Camera.main;
+            if (c) probe.transform.position = c.transform.position + Vector3.up * ProbeHeight;
+        }
+
+        void SmoothEdges()
+        {
+            foreach (var c in Camera.allCameras)
+            {
+                if (c.targetTexture || c.cameraType != CameraType.Game) continue;
+                var d = c.GetUniversalAdditionalCameraData(); if (!d) continue;
+                var want = c.stereoEnabled || A3Quest.On ? AntialiasingMode.None : AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+                if (d.antialiasing != want) { d.antialiasing = want; d.antialiasingQuality = AntialiasingQuality.High; }
+                c.allowMSAA = true;
             }
         }
 

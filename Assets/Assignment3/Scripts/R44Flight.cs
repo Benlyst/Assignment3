@@ -7,7 +7,9 @@ namespace A3
     // Flyable Robinson R44 Raven II for the desktop flight test.
     // Walk up to it, press E to board, then:
     //   Collective  Shift / Ctrl (hold)      Cyclic  W S A D (or arrows)      Pedals  Q / E
-    //   C camera    R reset to the pad       F get out (on the ground, rotor slowed down)
+    //   I engine on / off    B rotor brake (engine off)
+    //   C camera    R reset to the pad       X get out (on the ground, collective down); the engine is cut and the
+    //   rotor keeps turning by itself until drag stops it
     // The model sits on this object with its nose on +Z; physics runs at world scale (2.4 units = 1 m).
     [RequireComponent(typeof(Rigidbody))]
     [DefaultExecutionOrder(200)]   // after FlightCamera, so the cutscene camera wins
@@ -23,10 +25,11 @@ namespace A3
         [Tooltip("Max cyclic pitch / bank the stability system lets you hold (deg).")] public float maxPitchDeg = 22f, maxBankDeg = 30f;
         public float attitudeResponse = 2.6f, yawRateDeg = 55f, yawResponse = 3f;
         [Tooltip("Drag per axis (forward, vertical, sideways).")] public Vector3 dragK = new Vector3(0.0005f, 0.06f, 0.035f);
-        public float rotorSpoolSeconds = 9f;
+        [Tooltip("Seconds from standing to flight rpm with the engine driving the rotor.")] public float rotorSpoolSeconds = 9f;
+        [Tooltip("Rotor run-down with the engine off: bearing friction and air drag (1/s at full rpm).")] public float rotorFriction = 0.012f, rotorDrag = 0.25f;
         [Header("Cockpit view")]
-        [Tooltip("Vertical field of view in the cockpit (the Cessna uses 74).")] public float cockpitFov = 64f;
-        public float cockpitPitchDown = 9f;
+        [Tooltip("Vertical field of view in the cockpit (the Cessna uses 74).")] public float cockpitFovDeg = 70f;
+        public float cockpitPitchDeg = 13f;
         [Tooltip("Cabin fill light by day / at night (multiplier).")] public float cabinFillDay = 1.6f, cabinFillNight = 0.55f;
         [Tooltip("Pilot eye in model units (x right, y up, z forward), right seat.")] public Vector3 cockpitEye = new Vector3(0.30f, 1.62f, -0.06f);
 
@@ -46,14 +49,16 @@ namespace A3
         Rigidbody rb;
         Vector3 padPos; Quaternion padRot;
         float stickX, stickY, pedal, collectiveTarget, engineOn;
-        float rotorAngle, tailAngle, heightAboveGround = 999f;
+        float heightAboveGround = 999f;
+        R44Rotor mainDisc, tailDisc; bool rotorBrake;
+        public bool EngineOn => engineOn > 0f;
         FlightCamera.Mode prevMode; float prevChase, prevChaseH, prevFov, prevPitch; Vector3 prevEye; Transform prevTarget;
         Light cabinFill, panelFlood;
         GameObject hiddenPlayer;
         readonly System.Collections.Generic.List<Behaviour> switchedOff = new System.Collections.Generic.List<Behaviour>();
 
         // animated parts (found by name in the FBX)
-        Part mainRotor, tailRotor, cyclic, collectivePilot, collectiveCopilot, pedalsPilot, pedalsCopilot;
+        Part cyclic, collectivePilot, collectiveCopilot, pedalsPilot, pedalsCopilot;
         Part nAsi, nAlt100, nAlt1000, nVsi, nMap, nTachE, nTachR, aiDisc, hiCard;
 
         class Part
@@ -181,7 +186,17 @@ namespace A3
             if (!model && transform.childCount > 0) model = transform.GetChild(0);
             padPos = transform.position; padRot = transform.rotation;
             Part P(string n) { var t = Find(transform, n); return t ? new Part(t, transform) : null; }
-            mainRotor = P("Main_Rotor"); tailRotor = P("Tail_Rotor"); cyclic = P("Cyclic");
+            cyclic = P("Cyclic");
+            // Robinson: main rotor counter-clockwise seen from above, 10.06 m across, 0.254 m chord, 400 rpm; tail rotor 2,400 rpm.
+            // Shape = inner radius, chord root / tip over radius (in half turns), start of the yellow tip.
+            mainDisc = R44Rotor.Create(transform, Find(transform, "Main_Rotor"), Vector3.up, -1f, 400f, 0.60f,
+                new Vector4(0.12f, 0.0168f, 0.0161f, 0.94f), 230f, 620f,
+                new Color(0.17f, 0.175f, 0.185f), new Color(0.95f, 0.74f, 0.12f), Vector3.zero, 0.5f);
+            tailDisc = R44Rotor.Create(transform, Find(transform, "Tail_Rotor"), Vector3.right, -1f, 2400f, 0.135f,
+                new Vector4(0.20f, 0.0442f, 0.0415f, 1.1f), 420f, 1300f,
+                new Color(0.05f, 0.05f, 0.055f), new Color(0.05f, 0.05f, 0.055f), new Vector3(0.408f, 0.0592f, 1f), 0.25f);
+            if (tailDisc != null) tailDisc.DiscOpacity = 0.20f;
+            if (mainDisc != null) mainDisc.DiscOpacity = 0.075f;
             collectivePilot = P("Collective_Pilot"); collectiveCopilot = P("Collective_Copilot");
             pedalsPilot = P("Pedals_Pilot"); pedalsCopilot = P("Pedals_Copilot");
             nAsi = P("Needle_Airspeed"); nAlt100 = P("Needle_Altimeter_100"); nAlt1000 = P("Needle_Altimeter_1000");
@@ -203,6 +218,8 @@ namespace A3
             var toEye = cockpitEye - transform.InverseTransformPoint(n.position);
             return Vector3.Dot(w, toEye) < 0 ? -w : w;      // make it point at the pilot
         }
+
+        void OnDestroy() { mainDisc?.Release(); tailDisc?.Release(); }
 
         // ------------------------------------------------------------------ boarding
         Vector3 DoorPoint => transform.TransformPoint(new Vector3(0.9f, 0.6f, 0.0f));
@@ -231,7 +248,9 @@ namespace A3
                 fc.lookYaw = fc.lookPitch = 0f; if (fc.mode == FlightCamera.Mode.Chase) fc.SnapChase();
             }
             if (k.rKey.wasPressedThisFrame) ResetToPad();
-            if (k.fKey.wasPressedThisFrame && Grounded && Collective < 0.15f) GetOut();
+            if ((k.xKey.wasPressedThisFrame || k.fKey.wasPressedThisFrame) && Grounded && Collective < 0.15f) { GetOut(); return; }
+            if (k.iKey.wasPressedThisFrame) SetEngine(!EngineOn);
+            rotorBrake = k.bKey.isPressed && !EngineOn;
 
             // controls: keyboard cyclic returns to centre, collective holds where you leave it
             float tx = (k.dKey.isPressed || k.rightArrowKey.isPressed ? 1 : 0) - (k.aKey.isPressed || k.leftArrowKey.isPressed ? 1 : 0);
@@ -239,8 +258,10 @@ namespace A3
             float tp = (k.eKey.isPressed ? 1 : 0) - (k.qKey.isPressed ? 1 : 0);
             if (tx != 0 || ty != 0) testHold = false;
             if (testHold) { tx = testX; ty = testY; }
-            stickX = Mathf.MoveTowards(stickX, tx, 3f * Time.deltaTime);
-            stickY = Mathf.MoveTowards(stickY, ty, 3f * Time.deltaTime);
+            if (externalInput) { tx = extStick.x; ty = extStick.y; tp = extPedal; }
+            float follow = (externalInput ? 9f : 3f) * Time.deltaTime;
+            stickX = Mathf.MoveTowards(stickX, tx, follow);
+            stickY = Mathf.MoveTowards(stickY, ty, follow);
             pedal = Mathf.MoveTowards(pedal, tp, 4f * Time.deltaTime);
             if (k.leftShiftKey.isPressed || k.pageUpKey.isPressed) collectiveTarget += 0.35f * Time.deltaTime;
             if (k.leftCtrlKey.isPressed || k.pageDownKey.isPressed) collectiveTarget -= 0.35f * Time.deltaTime;
@@ -248,6 +269,9 @@ namespace A3
             Collective = Mathf.MoveTowards(Collective, collectiveTarget, 1.2f * Time.deltaTime);
         }
         bool near;
+        // VR: the hands set these instead of the keyboard
+        [System.NonSerialized] public bool externalInput; [System.NonSerialized] public Vector2 extStick; [System.NonSerialized] public float extPedal;
+        public float CollectiveTarget { get => collectiveTarget; set => collectiveTarget = Mathf.Clamp01(value); }
 
         void LateUpdate()
         {
@@ -258,14 +282,39 @@ namespace A3
                 game.ui.SetPrompt("Press  E  to fly the R44 helicopter");
                 game.ui.SetHint("");
             }
-            else if (Flying) { game.ui.SetPrompt(""); game.ui.SetHint(""); }
+            else if (Flying)
+            {
+                game.ui.SetPrompt("");
+                bool parked = !InCutscene && Grounded && Collective < 0.15f && !rb.isKinematic;
+                game.ui.SetHint(!parked ? "" : EngineOn ? "I  engine off     X  get out" : RotorRpm01 > 0.02f ? "B  rotor brake     I  engine start     X  get out" : "I  engine start     X  get out");
+            }
             else if (game.CurrentState == A3FlightGame.State.Walking)
                 game.ui.SetHint("Walk to the Cessna, or to the R44 helicopter on the helipad (H jumps straight in)");
             Animate();
             UpdateCabinLights();
         }
 
-        void Board() { if (!Flying && !InCutscene) StartCoroutine(BoardAndTakeoff()); }
+        public void SetEngine(bool on)
+        {
+            engineOn = on ? 1f : 0f;
+            if (game && game.ui) game.ui.Banner(on ? "Engine start" : Grounded ? "Engine off  -  hold B for the rotor brake"
+                : "Engine off  -  collective down to keep the rotor turning, raise it to flare", 4f);
+        }
+
+        void Board() { if (!Flying && !InCutscene) StartCoroutine(A3VR.On ? SitDown() : BoardAndTakeoff()); }
+
+        // VR: no film with a flying camera. You sit down where the helicopter stands and lift off yourself.
+        IEnumerator SitDown()
+        {
+            near = false; game.ui.SetPrompt("");
+            yield return game.Fade(1f, 0.5f, Color.black);
+            TakeSeat();
+            rb.isKinematic = false; rb.interpolation = RigidbodyInterpolation.Interpolate;
+            game.ui.ShowHud(true);
+            yield return new WaitForSeconds(0.3f);
+            yield return game.Fade(0f, 0.6f, Color.black);
+            game.ui.Banner("You have control  -  collective Shift / Ctrl, cyclic W S A D, pedals Q / E", 6f);
+        }
 
         void TakeSeat()
         {
@@ -285,7 +334,7 @@ namespace A3
                 if (!fc.GetComponent<AudioListener>()) fc.gameObject.AddComponent<AudioListener>(); else fc.GetComponent<AudioListener>().enabled = true;
                 prevTarget = fc.plane; prevMode = fc.mode; prevChase = fc.chaseDistanceM; prevChaseH = fc.chaseHeightM;
                 prevFov = fc.cockpitFieldOfView; prevPitch = fc.cockpitPitchDown; prevEye = fc.cockpitEye;
-                fc.cockpitFieldOfView = cockpitFov; fc.cockpitPitchDown = cockpitPitchDown;
+                fc.cockpitFieldOfView = cockpitFovDeg; fc.cockpitPitchDown = cockpitPitchDeg;
                 fc.plane = transform; fc.mode = FlightCamera.Mode.Cockpit; fc.allowLook = true; fc.lookNeedsRightMouse = false;
                 fc.cockpitEye = cockpitEye; fc.chaseDistanceM = 11.5f; fc.chaseHeightM = 2.6f;
                 fc.lookYaw = fc.lookPitch = 0f;
@@ -320,7 +369,7 @@ namespace A3
             bool skip = false;
 
             // shot 1: start-up, low three-quarter view from the front
-            RotorRpm01 = 0f;
+            float rpm0 = RotorRpm01;                    // it may still be running down from the last flight
             float t = 0f;
             SetShot(M(-5.5f, 0.9f, 7.0f), M(0f, 1.4f, 0f), 42f);
             yield return game.Fade(0f, 0.8f, Color.black);
@@ -328,7 +377,7 @@ namespace A3
             while (t < 5f && !skip)
             {
                 t += Time.deltaTime; skip |= Skip();
-                RotorRpm01 = Mathf.SmoothStep(0f, 1f, t / 4.6f);
+                RotorRpm01 = Mathf.Lerp(rpm0, 1f, SpinUp(t / 4.6f));
                 SetShot(Vector3.Lerp(M(-5.5f, 0.9f, 7.0f), M(-4.2f, 0.8f, 8.2f), t / 5f), M(0f, 1.5f, 0f), 42f);
                 yield return null;
             }
@@ -388,6 +437,8 @@ namespace A3
             game.ui.Banner("You have control  -  collective Shift / Ctrl, cyclic W S A D, pedals Q / E", 5f);
         }
 
+        // clutch slipping, then a steady pull, easing into the governor
+        static float SpinUp(float x) { x = Mathf.Clamp01(x); return x * x * (2.2f - 1.2f * x); }
         bool Skip() { var k = Keyboard.current; return k != null && k.spaceKey.wasPressedThisFrame; }
         void SetShot(Vector3 pos, Vector3 look, float fov) { camPos = pos; camLook = look; camFov = fov; }
         void ApplyCutsceneCamera()
@@ -413,7 +464,7 @@ namespace A3
 
         void GetOut()
         {
-            Flying = false; engineOn = 0f; rb.isKinematic = true;
+            Flying = false; engineOn = 0f; rotorBrake = false; rb.isKinematic = true;   // RotorSpeed() lets the rotor run down
             var fc = game.flightCam;
             if (fc)
             {
@@ -421,22 +472,8 @@ namespace A3
                 fc.cockpitFieldOfView = prevFov; fc.cockpitPitchDown = prevPitch; fc.cockpitEye = prevEye;
                 fc.gameObject.SetActive(false);
             }
-            foreach (var b in switchedOff) if (b) b.enabled = true;
-            switchedOff.Clear();
-            if (hiddenPlayer)
-            {
-                hiddenPlayer.SetActive(true);
-                if (game.playerBody)
-                {
-                    var cc = game.playerBody.GetComponent<CharacterController>();
-                    if (cc) cc.enabled = false;
-                    game.playerBody.position = DoorPoint + transform.right * 4f;
-                    if (cc) cc.enabled = true;
-                }
-            }
-            if (game.world) game.world.enabled = false;
+            game.StepOut(DoorPoint + transform.right * 4f, transform.position + transform.right * 40f, switchedOff, rb);
             game.ui.ShowHud(false); game.ui.heli = null;
-            Cursor.lockState = CursorLockMode.None; Cursor.visible = true;
             game.ui.SetHint("");
         }
 
@@ -452,7 +489,7 @@ namespace A3
         {
             float g = 9.81f * A3Options.WorldScale;
             float dt = Time.fixedDeltaTime;
-            RotorRpm01 = Mathf.MoveTowards(RotorRpm01, engineOn > 0 ? 1.0f : 0f, dt / rotorSpoolSeconds);
+            RotorSpeed(dt);
             if (rb.isKinematic || InCutscene) return;
 
             // ground / ground-effect height (rotor diameter ~ 10 m)
@@ -508,14 +545,38 @@ namespace A3
             }
         }
 
+        // Rotor speed. Engine on: the clutch takes up slowly, then the governor holds 100 %. Engine off: air drag (with the
+        // square of the speed) bites first and bearing friction finishes it, so the rotor drops quickly to half speed and
+        // then takes its time, about 25 s in all. In the air the descent drives it (autorotation) while the collective is low.
+        void RotorSpeed(float dt)
+        {
+            if (InCutscene) return;
+            float w = RotorRpm01;
+            if (engineOn > 0f)
+            {
+                float pull = (0.35f + 0.65f * Mathf.Clamp01(w * 4f)) * 1.35f / Mathf.Max(1f, rotorSpoolSeconds);
+                w += Mathf.Min(pull, (1f - w) * 1.4f) * dt;
+            }
+            else
+            {
+                float pitch = rb.isKinematic ? 0f : Collective;
+                float slow = rotorFriction + rotorDrag * w * w * (1f + 1.1f * pitch) + (rotorBrake ? 0.10f : 0f);
+                float sink = rb.isKinematic || Grounded ? 0f : Mathf.Max(0f, -rb.linearVelocity.y / A3Options.WorldScale);
+                w += (0.040f * sink * Mathf.Clamp01(1.15f - 1.7f * pitch) * Mathf.Clamp01(w * 3f) - slow) * dt;
+            }
+            RotorRpm01 = Mathf.Clamp(w, 0f, 1.06f);
+        }
+
         // ------------------------------------------------------------------ animation
         void Animate()
         {
             float dt = Time.deltaTime;
-            rotorAngle = (rotorAngle + RotorRpm01 * 400f / 60f * 360f * dt * 0.25f) % 360f;   // shown slowed (camera strobe look)
-            tailAngle = (tailAngle + RotorRpm01 * 2400f / 60f * 360f * dt * 0.08f) % 360f;
-            mainRotor?.Set(transform, Vector3.up, rotorAngle);
-            tailRotor?.Set(transform, Vector3.right, tailAngle);
+            // blades hang at rest, are pulled straight by the spin and cone up with lift
+            float w2 = RotorRpm01 * RotorRpm01;
+            float tip = Mathf.Lerp(-0.26f, 0.05f, Mathf.Clamp01(w2 * 6f)) + 0.24f * Collective * w2;
+            var tilt = Quaternion.Euler(stickY * 5f * RotorRpm01, 0f, -stickX * 5f * RotorRpm01);
+            mainDisc?.Tick(RotorRpm01, tip, tilt, dt);
+            tailDisc?.Tick(RotorRpm01, 0f, Quaternion.identity, dt);
             // controls in the cockpit move with the inputs
             cyclic?.t.SetPositionAndRotation(cyclic.t.position, transform.rotation * Quaternion.Euler(stickY * 10f, 0, -stickX * 10f) * cyclic.baseLocal);
             collectivePilot?.Set(transform, Vector3.right, -Collective * 14f);

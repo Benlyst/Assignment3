@@ -12,10 +12,30 @@ namespace A3.EditorTools
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
         [MenuItem("Tools/Assignment 3/Game View: Sharp (full Retina resolution)")]
-        public static void Sharp() => Apply(false);
+        public static void Sharp() { EditorPrefs.SetBool(FastKey, false); Apply(false); }
 
         [MenuItem("Tools/Assignment 3/Game View: Fast (half resolution)")]
-        public static void Fast() => Apply(true);
+        public static void Fast() { EditorPrefs.SetBool(FastKey, true); Apply(true); }
+
+        // Unity remembers the half-resolution switch per window layout and brings it back with a layout reset,
+        // so check it every time Play starts.
+        const string FastKey = "A3.GameView.Fast";
+        [InitializeOnLoadMethod]
+        static void Watch() => EditorApplication.playModeStateChanged += s =>
+        {
+            if (s == PlayModeStateChange.EnteredPlayMode && !EditorPrefs.GetBool(FastKey, false)) Apply(false);
+        };
+
+        // Sharper textures at grazing angles and full-detail models further out, for the quality level in use.
+        [MenuItem("Tools/Assignment 3/Graphics: Sharp Textures and Models")]
+        public static void SharpAssets()
+        {
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            QualitySettings.lodBias = Mathf.Max(QualitySettings.lodBias, 1.5f);
+            QualitySettings.globalTextureMipmapLimit = 0;
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[A3] {QualitySettings.names[QualitySettings.GetQualityLevel()]}: anisotropic {QualitySettings.anisotropicFiltering}, lodBias {QualitySettings.lodBias}");
+        }
 
         static void Apply(bool lowRes)
         {

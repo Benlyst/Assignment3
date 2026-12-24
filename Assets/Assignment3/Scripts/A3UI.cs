@@ -73,10 +73,21 @@ namespace A3
             ShowHud(false);
         }
 
+        // The character brings its own EventSystem back when you get out; two at once fill the console with warnings.
+        static EventSystem spare;
+        public static void DropSpareEventSystem()
+        {
+            if (A3VR.On) { A3VR.EventModules(); return; }
+            if (!spare) return;
+            foreach (var e in FindObjectsByType<EventSystem>(FindObjectsInactive.Exclude))
+                if (e != spare) { spare.enabled = false; Destroy(spare.gameObject); spare = null; return; }
+        }
+
         public static void EnsureEventSystem()
         {
+            if (A3VR.On) { A3VR.EventModules(); return; }
             var es = FindFirstObjectByType<EventSystem>();      // active ones only
-            if (!es) es = new GameObject("EventSystem", typeof(EventSystem)).GetComponent<EventSystem>();
+            if (!es) spare = es = new GameObject("EventSystem", typeof(EventSystem)).GetComponent<EventSystem>();
             // The scene's EventSystem may be set up for VR controllers only; use a desktop mouse module instead.
             foreach (var m in es.GetComponents<BaseInputModule>())
                 if (!(m is InputSystemUIInputModule)) m.enabled = false;
@@ -108,6 +119,8 @@ namespace A3
 
         static void AddShadow(TMP_Text t) => UIKit.SoftShadow(t, 0.70f, 0.45f, -0.7f);   // soft drop shadow, no outline
 
+        public float FadeAmount => fade.color.a;
+        public void SetHelp(string s) { helpTxt.text = s; }
         public void SetFade(float a, Color c) { fade.color = new Color(c.r, c.g, c.b, a); fade.raycastTarget = a > 0.95f; }
         public void SetLetterbox(float k)
         {
@@ -116,9 +129,13 @@ namespace A3
             barBottom.rectTransform.sizeDelta = new Vector2(4000, h);
         }
         public void SetCaption(string s) { caption.text = s ?? ""; }
-        public void SetPrompt(string s) { prompt.text = s ?? ""; }
-        public void SetHint(string s) { hint.text = s ?? ""; }
-        public void Banner(string s, float seconds) { banner.text = s; bannerUntil = Time.time + seconds; }
+        public void SetPrompt(string s) { prompt.text = A3VR.Say(s) ?? ""; }
+        public void SetHint(string s)
+        {
+            hint.text = A3VR.Say(s) ?? "";
+            hint.rectTransform.anchoredPosition = new Vector2(0f, hud && hud.activeSelf ? 178f : 40f);      // clear of the stick indicator in flight
+        }
+        public void Banner(string s, float seconds) { banner.text = A3VR.Say(s); bannerUntil = Time.time + seconds; }
 
         // ------------------------------------------------------------ HUD
         void BuildHud()
@@ -154,7 +171,7 @@ namespace A3
             yokeDot = UIKit.Img("Dot", yk.transform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(10, 10), HudCyan, A3Sprites.Circle).rectTransform;
 
             // Controls help (top right): hidden; H shows it.
-            var hp = UIKit.GlassPanel("Help", h, new Vector2(1, 1), new Vector2(-24, -24), new Vector2(300, 380), HudGlass, new Vector2(1, 1));
+            var hp = UIKit.GlassPanel("Help", h, new Vector2(1, 1), new Vector2(-24, -88), new Vector2(300, 380), HudGlass, new Vector2(1, 1));
             helpTxt = UIKit.Txt("HelpTxt", hp.transform, new Vector2(0, 1), new Vector2(150, -190), new Vector2(264, 360),
                 "<b>Mouse</b>   fly (yoke)   <b>M</b> on/off\n<b>Right mouse</b>   look around\n<b>Wheel</b>   throttle\n<b>W / S</b>   nose down / up\n<b>A / D</b>   roll\n<b>Q / E</b>   rudder / steer\n<b>Shift / Ctrl</b>   throttle\n<b>F / V</b>   flaps\n<b>B</b>   brakes\n<b>L  N  K  J</b>   landing, nav,\n      strobe, beacon lights\n<b>C</b>   camera\n<b>Tab</b>   change weather\n<b>R</b>   reset     <b>Esc</b>   menu\n<b>H</b>   hide this help",
                 17, TextAlignmentOptions.TopLeft, Color.white);
@@ -598,7 +615,11 @@ namespace A3
         }
 
         public void ShowSetup(bool on) { setupPanel.SetActive(on); if (on) RefreshMenus(); }
-        public void ShowPause(bool on) { pausePanel.SetActive(on); if (on) { ShowPage(pauseWin, "Actions"); RefreshMenus(); } }
+        public void ShowPause(bool on) {
+            // the engine sound button sits in the same corner as the menu's title bar (its key keeps working)
+            var sound = GameObject.Find("Plane Sound UI"); var soundCanvas = sound ? sound.GetComponent<Canvas>() : null;
+            if (soundCanvas) soundCanvas.enabled = !on;
+            pausePanel.SetActive(on); if (on) { ShowPage(pauseWin, "Actions"); RefreshMenus(); } }
         public void ToggleHelp() { showHelp = !showHelp; helpTxt.transform.parent.gameObject.SetActive(showHelp); }
 
         // ------------------------------------------------------------ per-frame
@@ -700,7 +721,7 @@ namespace A3
         void UpdateWaypointMarker(Vector3 world, string label, float dist)
         {
             var cam = game.flightCam ? game.flightCam.Cam : null;
-            if (!cam || !cam.isActiveAndEnabled) { wpt.gameObject.SetActive(false); return; }
+            if (A3VR.On || !cam || !cam.isActiveAndEnabled) { wpt.gameObject.SetActive(false); return; }
             bool show = dist > 60f;
             if (wpt.gameObject.activeSelf != show) wpt.gameObject.SetActive(show);
             if (!show) return;
