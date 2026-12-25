@@ -229,7 +229,7 @@ namespace A3
             var k = Keyboard.current; if (k == null) return;
             if (!Flying)
             {
-                if (!game || game.CurrentState != A3FlightGame.State.Walking) return;
+                if (!game || game.CurrentState != A3FlightGame.State.Walking || A3Levels.MenuOpen) return;
                 if (k.hKey.wasPressedThisFrame) { Board(); return; }      // shortcut: jump straight into the helicopter
                 if (!game.playerBody) return;
                 var a = game.playerBody.position; var d = DoorPoint; a.y = d.y = 0;
@@ -284,7 +284,7 @@ namespace A3
         {
             if (InCutscene) ApplyCutsceneCamera();
             if (!game || !game.ui) { Animate(); return; }
-            if (!Flying && near && game.CurrentState == A3FlightGame.State.Walking)
+            if (!Flying && near && !A3Levels.MenuOpen && game.CurrentState == A3FlightGame.State.Walking)
             {
                 game.ui.SetPrompt("Press  E  to fly the R44 helicopter");
                 game.ui.SetHint("");
@@ -296,7 +296,7 @@ namespace A3
                 game.ui.SetHint(!parked ? "" : EngineOn ? "I  engine off     X  get out" : RotorRpm01 > 0.02f ? "B  rotor brake     I  engine start     X  get out" : "I  engine start     X  get out");
             }
             else if (game.CurrentState == A3FlightGame.State.Walking)
-                game.ui.SetHint(game.NearDoor || A3Doors.Prompt != "" ? "" : "Walk to the Cessna, or to the R44 helicopter on the helipad (H jumps straight in)");
+                game.ui.SetHint(A3Levels.MenuOpen || game.NearDoor || A3Doors.Prompt != "" ? "" : A3Levels.Active ? A3VR.On ? "Left stick walk  \u00B7  right stick turn  \u00B7  A or grip: doors, get in" : "" : "Walk to the Cessna, or to the R44 helicopter on the helipad (H jumps straight in)");
             Animate();
             UpdateCabinLights();
         }
@@ -485,6 +485,9 @@ namespace A3
         }
 
         // Pause menu: back to the airport from wherever you are, sitting in the helicopter or standing next to it.
+        // For the start of a level, while the screen is dark: back on the pad, and you out of it.
+        public void ToPad() { if (InCutscene) return; bool seated = Flying; ResetToPad(); if (seated) GetOut(); }
+
         bool returning;
         public void BackToPad(bool stepOut)
         {

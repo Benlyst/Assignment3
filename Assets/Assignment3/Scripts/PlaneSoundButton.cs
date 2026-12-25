@@ -40,7 +40,7 @@ namespace A3Extras
         {
             bool show = game.CurrentState == A3FlightGame.State.Setup
                      || game.CurrentState == A3FlightGame.State.Flying;
-            if (canvasObject.activeSelf != show) canvasObject.SetActive(show);
+            if (canvasObject.activeSelf != show) { canvasObject.SetActive(show); UpdateLabel(); }
             Place(game.CurrentState == A3FlightGame.State.Setup);
 
             if (show && Keyboard.current != null && Keyboard.current[key].wasPressedThisFrame) Toggle();
@@ -81,7 +81,7 @@ namespace A3Extras
 
         private void UpdateLabel()
         {
-            label.text = (muted ? "Engine sound: OFF" : "Engine sound: ON") + "  [" + key + "]";
+            label.text = (muted ? "Engine sound: OFF" : "Engine sound: ON") + (A3Levels.VR ? "" : "  [" + key + "]");   // no keyboard in the headset
         }
 
         // The top right corner of the setup menu has text, the bottom left of the flight screen has the instruments.

@@ -59,6 +59,7 @@ namespace A3
         readonly List<float> sunBase = new List<float>();
         float ambBase, reflBase;
         Material sky, originalSky;
+        GameObject floods; bool floodsLooked;
         internal float LightBlend => Mathf.Max(0.6f * Mathf.Clamp01(1f - dayK - nightK), nightK);
         float giTimer;
 
@@ -205,6 +206,9 @@ namespace A3
             // ---- lighting
             flash = Mathf.MoveTowards(flash, 0f, dt * 6f);
             if (world) world.ApplyLighting(nightK, LightBlend);
+            // the airport's night floodlights: on from dusk, off by day (they burned all day before)
+            if (!floodsLooked) { floodsLooked = true; floods = GameObject.Find("=== NIGHT FLOODLIGHTS ==="); }
+            if (floods && floods.activeSelf != LightBlend > 0.05f) floods.SetActive(LightBlend > 0.05f);
             if (look) look.ApplyLighting(duskK, nightK);
 
             var solarRot = Quaternion.Euler(Mathf.Lerp(9f, 32f, dayK), Mathf.Lerp(250f, 140f, dayK), 0f);

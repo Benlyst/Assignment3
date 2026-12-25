@@ -7,7 +7,7 @@ using UnityEngine;
 using UnityEngine.Rendering.Universal;
 
 // Tools > Assignment 3 > VR ...
-//   Test Without a Headset   next Play starts in VR with Unity's XR Interaction Simulator (mouse and keyboard act as headset and hands)
+//   Test Without a Headset   next Play starts in VR without a headset. The simulator itself was taken out of the project (assignment rule)
 //   Preview Quest 3 Graphics  next Play uses the headset's light settings, on this computer
 //   Set Up Quest 3 Build      makes the "Quest" quality level and puts the flight scene in the build
 // Tools > Assignment 3 > Tidy Scene Hierarchy   sorts the loose objects of the flight scene into folders
@@ -16,7 +16,6 @@ public static class A3VRSetup
 {
     const string TestKey = "A3.VRTest", QuestKey = "A3.QuestTest";
     const string TestMenu = "Tools/Assignment 3/VR/Test Without a Headset", QuestMenu = "Tools/Assignment 3/VR/Preview Quest 3 Graphics";
-    const string Simulator = "Assets/Samples/XR Interaction Toolkit/3.6.1/XR Interaction Simulator/XR Interaction Simulator.prefab";
     const string ScenePath = "Assets/Scenes/A3_FlightTest.unity";
 
     static A3VRSetup() { EditorApplication.playModeStateChanged += OnPlay; }
@@ -56,10 +55,6 @@ public static class A3VRSetup
     {
         if (s == PlayModeStateChange.ExitingPlayMode && A3Quest.On) Remember();
         if (s == PlayModeStateChange.EnteredEditMode) Write();
-        if (s != PlayModeStateChange.EnteredPlayMode) return;
-        if (!EditorPrefs.GetBool(TestKey) || SessionState.GetBool("A3.NoSimulator", false)) return;
-        var sim = AssetDatabase.LoadAssetAtPath<GameObject>(Simulator);
-        if (sim) Object.Instantiate(sim).name = sim.name; else Debug.LogWarning("[A3] XR Interaction Simulator not found: " + Simulator);
     }
 
     [MenuItem(TestMenu)] static void Test() => EditorPrefs.SetBool(TestKey, !EditorPrefs.GetBool(TestKey));

@@ -40,6 +40,10 @@ Shader "A3/TreeCard"
                 half variation = 0.82h + 0.3h * frac(dot(root.xz, float2(0.157,0.313)));
                 half3 ambient = max(0, half3(unity_SHAr.w, unity_SHAg.w, unity_SHAb.w));
                 o.lightFog.rgb = (ambient * 1.25h + _MainLightColor.rgb * 0.43h) * variation;
+                // Leaves let light through: crowns between you and the sun glow yellow-green.
+                float3 seen = normalize(root + float3(0, i.positionOS.y, 0) - GetCameraPositionWS());
+                half through = saturate(dot(seen, _MainLightPosition.xyz)); through *= through; through *= through;
+                o.lightFog.rgb += _MainLightColor.rgb * half3(0.34h, 0.40h, 0.10h) * through * variation;
                 o.lightFog.a = ComputeFogFactor(o.positionCS.z);
                 return o;
             }

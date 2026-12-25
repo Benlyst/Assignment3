@@ -84,6 +84,9 @@ Shader "A3/Grass"
                 // Dark, closely packed roots and sunlit yellow-green tips.
                 output.colour = light * lerp(half3(0.33,0.47,0.28), half3(1.22,1.52,0.96),h)
                               * lerp(0.82,1.16,tint);
+                // light through the blades when you look towards the sun
+                half through = saturate(dot(normalize(pos - GetCameraPositionWS()), sun.direction)); through *= through; through *= through;
+                output.colour += sun.color * half3(0.30h, 0.38h, 0.08h) * through * h;
                 return output;
             }
 

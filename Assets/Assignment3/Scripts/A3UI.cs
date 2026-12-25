@@ -9,7 +9,7 @@ namespace A3
 {
     // All screen UI for the desktop flight test: HUD, PUBG-style compass, waypoint marker,
     // setup and pause menus, fades, letterbox and messages. Built from code at start-up.
-    public class A3UI : MonoBehaviour
+    public partial class A3UI : MonoBehaviour
     {
         public A3FlightGame game;
         [System.NonSerialized] public R44Flight heli;   // set while the R44 is being flown
@@ -70,6 +70,7 @@ namespace A3
             BuildOverlay();
             BuildSetupMenu();
             BuildPauseMenu();
+            BuildLevels();
             ShowHud(false);
         }
 
@@ -420,7 +421,7 @@ namespace A3
         bool InHeli => heli && heli.Flying;
         void ShowPage(Window w, string page)
         {
-            string shown = page == "Actions" && InHeli ? "Helicopter" : page;
+            string shown = page == "Actions" && InHeli ? "Helicopter" : page == "Controls" && A3Levels.VR ? "VR Controls" : page;
             foreach (var kv in w.pages) kv.Value.SetActive(kv.Key == shown);
             foreach (var kv in w.tabItems)
             {
@@ -524,6 +525,24 @@ namespace A3
             PlanRow(w, 4, "Waypoint", () => "Runway " + A3Options.Runway.name);
         }
 
+        void DesktopControls(RectTransform ctl)
+        {
+            Section(ctl, "Flying", 0);
+            KeyRow(ctl, 0, 52, "Mouse", "Fly with the yoke");          KeyRow(ctl, 500, 52, "M", "Mouse / keyboard yoke");
+            KeyRow(ctl, 0, 102, "W S", "Nose down / up");              KeyRow(ctl, 500, 102, "A D", "Roll left / right");
+            KeyRow(ctl, 0, 152, "Q E", "Rudder and steering");         KeyRow(ctl, 500, 152, "Shift Ctrl", "Throttle");
+            KeyRow(ctl, 0, 202, "Wheel", "Throttle");                  KeyRow(ctl, 500, 202, "F V", "Flaps down / up");
+            KeyRow(ctl, 0, 252, "B", "Brakes");
+            Section(ctl, "Aircraft", 320);
+            KeyRow(ctl, 0, 372, "L", "Landing light");                 KeyRow(ctl, 500, 372, "N", "Navigation lights");
+            KeyRow(ctl, 0, 422, "K", "Strobes");                       KeyRow(ctl, 500, 422, "J", "Beacon");
+            Section(ctl, "Camera & menu", 490);
+            KeyRow(ctl, 0, 542, "C", "Cockpit / chase camera");        KeyRow(ctl, 500, 542, "[ ]", "Chase zoom");
+            KeyRow(ctl, 0, 592, "RMB", "Look around");                 KeyRow(ctl, 500, 592, "Tab", "Change weather");
+            KeyRow(ctl, 0, 642, "R", "Reset in the air");              KeyRow(ctl, 500, 642, "H", "Show / hide help");
+            KeyRow(ctl, 0, 692, "Esc", "Pause menu");                  KeyRow(ctl, 500, 692, "Space", "Skip cutscene");
+        }
+
         void BuildSetupMenu()
         {
             var w = setupWin = MakeWindow("Setup", "FLIGHT SETUP", "CESSNA 172 SKYHAWK  ·  9M-XMU  ·  AIRCRAFT TRAINING CENTER", "Choose your departure, then start the flight");
@@ -548,20 +567,7 @@ namespace A3
             ConditionTiles(Page(w, "Conditions"));
 
             var ctl = Page(w, "Controls");
-            Section(ctl, "Flying", 0);
-            KeyRow(ctl, 0, 52, "Mouse", "Fly with the yoke");          KeyRow(ctl, 500, 52, "M", "Mouse / keyboard yoke");
-            KeyRow(ctl, 0, 102, "W S", "Nose down / up");              KeyRow(ctl, 500, 102, "A D", "Roll left / right");
-            KeyRow(ctl, 0, 152, "Q E", "Rudder and steering");         KeyRow(ctl, 500, 152, "Shift Ctrl", "Throttle");
-            KeyRow(ctl, 0, 202, "Wheel", "Throttle");                  KeyRow(ctl, 500, 202, "F V", "Flaps down / up");
-            KeyRow(ctl, 0, 252, "B", "Brakes");
-            Section(ctl, "Aircraft", 320);
-            KeyRow(ctl, 0, 372, "L", "Landing light");                 KeyRow(ctl, 500, 372, "N", "Navigation lights");
-            KeyRow(ctl, 0, 422, "K", "Strobes");                       KeyRow(ctl, 500, 422, "J", "Beacon");
-            Section(ctl, "Camera & menu", 490);
-            KeyRow(ctl, 0, 542, "C", "Cockpit / chase camera");        KeyRow(ctl, 500, 542, "[ ]", "Chase zoom");
-            KeyRow(ctl, 0, 592, "RMB", "Look around");                 KeyRow(ctl, 500, 592, "Tab", "Change weather");
-            KeyRow(ctl, 0, 642, "R", "Reset in the air");              KeyRow(ctl, 500, 642, "H", "Show / hide help");
-            KeyRow(ctl, 0, 692, "Esc", "Pause menu");                  KeyRow(ctl, 500, 692, "Space", "Skip cutscene");
+            DesktopControls(ctl); VrControls(Page(w, "VR Controls"));
 
             PlanRows(w);
             PrimaryButton(w, "START FLIGHT", () => game.StartFlightFromMenu());
@@ -584,11 +590,17 @@ namespace A3
             Tile(act, 512, 52, 232, "action_air", "Reset in the air", "Back to cruise", () => false, () => game.ResetInAir());
             Tile(act, 768, 52, 232, "action_cutscene", "Replay cutscene", "Takeoff from the apron", () => false, () => game.ReplayCutscene());
 
+            Section(act, "Training", 300);
+            Tile(act, 0, 352, 232, "level_menu", "Level menu", "Choose another level", () => false, () => A3Levels.Instance.OpenMenu());
+
             // the same tab while you fly the helicopter
             var fly = Page(w, "Helicopter");
             Section(fly, "Jump to", 0);
             Tile(fly, 0, 52, 232, "action_runway", "Restart on helipad", "Ready to lift off again", () => false, () => heli.BackToPad(false));
             Tile(fly, 256, 52, 232, "takeoff_taxi", "Get out at the airport", "Walk to the Cessna", () => false, () => heli.BackToPad(true));
+
+            Section(fly, "Training", 300);
+            Tile(fly, 0, 352, 232, "level_menu", "Level menu", "Choose another level", () => false, () => A3Levels.Instance.OpenMenu());
 
             ConditionTiles(Page(w, "Conditions"));
 
@@ -620,6 +632,7 @@ namespace A3
                 w.planSub.text = $"Heading {r.heading:000}°  ·  {(r.heading > 180 ? "towards the west" : "towards the east")}";
                 foreach (var row in w.rows) row.val.text = row.get();
             }
+            RefreshLevels();
         }
 
         public void ShowSetup(bool on) { setupPanel.SetActive(on); if (on) RefreshMenus(); }
@@ -636,7 +649,7 @@ namespace A3
         // Headset: small print in the menus grows as far as its own space allows.
         public void BiggerMenuText()
         {
-            foreach (var w in new[] { setupWin, pauseWin })
+            foreach (var w in new[] { setupWin, pauseWin, levelWin, doneWin })
             {
                 if (w == null) continue;
                 var back = w.root.GetComponent<Image>(); if (back) { var c = back.color; c.a = Mathf.Max(c.a, 0.93f); back.color = c; }
@@ -656,6 +669,7 @@ namespace A3
         void LateUpdate()
         {
             if (Time.time > bannerUntil) banner.text = "";
+            banner.enabled = !(game && game.Paused);      // not behind an open menu
             if (hud.activeSelf && heli && heli.Flying) { HeliHud(heli); return; }
             if (!hud.activeSelf || !game || !game.plane) return;
             if (thrLbl && thrLbl.text != "THR") thrLbl.text = "THR";

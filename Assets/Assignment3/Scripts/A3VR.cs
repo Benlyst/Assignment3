@@ -440,6 +440,8 @@ namespace A3
         }
         // The aircraft was put somewhere else: look straight ahead again, without swinging around to the new direction.
         public void Settle() { outOf = null; Recentre(); }
+        // The character was put somewhere else on foot: look the way it stands.
+        public void FaceBody() { Recentre(); if (game.playerBody) footYaw = game.playerBody.eulerAngles.y; panelFollow = true; panelYaw = footYaw; }
         // The spot behind and above the aircraft where your head goes, and the direction of the horizon there.
         Vector3 OutsideSpot(Transform seat, float s, bool isHeli, out Quaternion level)
         {

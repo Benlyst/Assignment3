@@ -183,7 +183,10 @@ namespace A3
             float bk = beacon ? Mathf.Clamp01(1f - Mathf.Abs(bp - 0.12f) / 0.12f) : 0f;
             foreach (var l in beaconLamps) SetLamp(l, bk);
 
-            landingLight.enabled = landing; taxiLight.enabled = landing;
+            // Full strength at night only. In sunlight a landing lamp hardly shows on the ground.
+            float dark = night ? 1f : (weather ? weather.LightBlend : 1f);
+            landingLight.enabled = landing && dark > 0.02f; taxiLight.enabled = landingLight.enabled;
+            landingLight.intensity = 40000f * dark; taxiLight.intensity = 6000f * dark;
             mpb.SetColor(BaseColorId, landing ? Color.white : new Color(0.55f, 0.56f, 0.58f));
             mpb.SetColor(EmissionId, landing ? Color.white * lampGlow * 1.5f : Color.black);
             landingLens.SetPropertyBlock(mpb); taxiLens.SetPropertyBlock(mpb);

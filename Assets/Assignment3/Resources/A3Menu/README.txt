@@ -10,4 +10,6 @@ Weather          weather_auto   weather_clear   weather_rain   weather_storm   w
 Time of day      time_day   time_dusk   time_night
 Pause actions    action_final   action_runway   action_air   action_cutscene
 
+Level menu       level_cessna   level_r44   level_menu
+
 The Flight Plan panel on the right shows the picture of the selected runway.

@@ -124,6 +124,7 @@ namespace A3
                         var a = playerBody.position; a.y = 0; hnd.y = 0;
                         nearDoor = Vector3.Distance(a, hnd) < interactDistance;
                     }
+                    if (A3Levels.MenuOpen) { nearDoor = false; ui.SetPrompt(""); break; }
                     ui.SetPrompt(nearDoor ? "Press  E  to open the door" : A3Doors.Prompt);
                     if (!heli) heli = FindAnyObjectByType<R44Flight>();
                     if (!heli) ui.SetHint(nearDoor ? "" : "Flight test: walk to the left door of the Cessna on the apron");      // with a helicopter there, R44Flight writes the hint
@@ -278,6 +279,16 @@ namespace A3
             foreach (var b in switchedOff) if (b) b.enabled = true;
             Camera view = null; foreach (var b in switchedOff) if (b is Camera c && c && !view) view = c;
             switchedOff.Clear();
+            PlaceWalker(at, lookAt, vehicle);
+            var eye = view ? view : Camera.main;
+            if (world && playerBody) { world.focus = playerBody; if (eye) world.cam = eye; }
+            if (clouds && eye) { clouds.focus = playerBody; clouds.viewer = eye.transform; }
+            LockCursor(true);
+        }
+
+        // Puts the walking character on whatever solid ground is under 'at', facing 'lookAt'.
+        public void PlaceWalker(Vector3 at, Vector3 lookAt, Rigidbody vehicle)
+        {
             if (playerBody)
             {
                 float best = float.NegativeInfinity;
@@ -290,11 +301,10 @@ namespace A3
                 playerBody.SetPositionAndRotation(at + Vector3.up * 0.15f, dir.sqrMagnitude > 0.1f ? Quaternion.LookRotation(dir) : playerBody.rotation);
                 Physics.SyncTransforms();
                 if (cc) cc.enabled = true;
+                // the desktop camera remembers its own direction
+                var walk = playerBody.GetComponent<StarterAssets.ThirdPersonController>(); const System.Reflection.BindingFlags own = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                if (walk) { walk.GetType().GetField("_cinemachineTargetYaw", own)?.SetValue(walk, playerBody.eulerAngles.y); walk.GetType().GetField("_cinemachineTargetPitch", own)?.SetValue(walk, 0f); }
             }
-            var eye = view ? view : Camera.main;
-            if (world && playerBody) { world.focus = playerBody; if (eye) world.cam = eye; }
-            if (clouds && eye) { clouds.focus = playerBody; clouds.viewer = eye.transform; }
-            LockCursor(true);
         }
 
         // ---------------------------------------------------------------- menu callbacks
@@ -356,8 +366,45 @@ namespace A3
             LockCursor(true);
         }
 
+        // Level menu: like a pause, but also on foot. There the world goes on and only you stand still.
+        readonly List<MonoBehaviour> heldScripts = new List<MonoBehaviour>();
+        public void HoldForMenu(bool on)
+        {
+            bool flying = CurrentState == State.Flying || ui.heli && ui.heli.Flying;
+            Paused = on;
+            Time.timeScale = on && flying ? 0f : 1f; AudioListener.pause = on && flying;
+            foreach (var m in heldScripts) if (m) m.enabled = true;
+            heldScripts.Clear();
+            if (on && !flying && playerBody) foreach (var m in playerBody.GetComponents<MonoBehaviour>()) if (m.enabled) { m.enabled = false; heldScripts.Add(m); }
+            if (flying) ui.ShowHud(!on);
+            LockCursor(!on);
+        }
+
+        // Ends a flight for good: the Cessna back on its spot on the apron and you on foot. Call it while the screen is dark.
+        public void ParkAtStart()
+        {
+            if (!plane) return;
+            bool seated = CurrentState != State.Walking;
+            if (seated)
+            {
+                CurrentState = State.Respawning;
+                plane.controlEnabled = false; parts.engineRunning = false;
+                if (lights) lights.controlsEnabled = false;
+                ui.ShowHud(false); ui.ShowSetup(false); ui.SetHint("");
+            }
+            plane.throttle = 0f; plane.flapStep = 0; plane.SetKinematic(true); parts.doorLeftDeg = 0f; parts.rpm01 = 0f;
+            var rb = plane.GetComponent<Rigidbody>(); var rot = Quaternion.Euler(0f, hangarHeading, 0f);
+            rb.position = hangarPos; rb.rotation = rot; plane.transform.SetPositionAndRotation(hangarPos, rot); Physics.SyncTransforms();
+            parkedPos = hangarPos; parkedHeading = hangarHeading;
+            if (!seated) return;
+            flightCam.gameObject.SetActive(false);
+            StepOut(parts.DoorHandleWorld(true) - plane.transform.right * 6f, plane.transform.position, disabledOnBoard, rb);
+            CurrentState = State.Walking;
+        }
+
         public void SetPaused(bool p)
         {
+            if (A3Levels.MenuOpen) return;
             // the helicopter flies by itself, without this script's Flying state
             bool inHeli = ui.heli && ui.heli.Flying && !ui.heli.InCutscene;
             if (p && CurrentState != State.Flying && !inHeli) return;
