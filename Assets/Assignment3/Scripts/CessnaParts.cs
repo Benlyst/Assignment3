@@ -153,6 +153,9 @@ namespace A3
         // compression (two per turn on a four-cylinder), so it is thrown back and rocks to rest between two of them.
         float shaft;                                    // rad/s, + = normal direction
         const float RestAngle = 50f;                    // where the blades park, degrees from vertical
+        // Parked by the level menu in mid-flight: no wind left through the propeller, or it (and its sound) would keep turning.
+        public void StopPropeller() { airspeedMs = 0f; shaft = 0f; rpm01 = 0f; }
+
         void CoastDown(float dt)
         {
             const int steps = 10; dt = Mathf.Min(dt, 0.05f) / steps;

@@ -392,7 +392,7 @@ namespace A3
                 if (lights) lights.controlsEnabled = false;
                 ui.ShowHud(false); ui.ShowSetup(false); ui.SetHint("");
             }
-            plane.throttle = 0f; plane.flapStep = 0; plane.SetKinematic(true); parts.doorLeftDeg = 0f; parts.rpm01 = 0f;
+            plane.throttle = 0f; plane.flapStep = 0; plane.SetKinematic(true); parts.doorLeftDeg = 0f; parts.StopPropeller();
             var rb = plane.GetComponent<Rigidbody>(); var rot = Quaternion.Euler(0f, hangarHeading, 0f);
             rb.position = hangarPos; rb.rotation = rot; plane.transform.SetPositionAndRotation(hangarPos, rot); Physics.SyncTransforms();
             parkedPos = hangarPos; parkedHeading = hangarHeading;
